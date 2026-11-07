@@ -3,12 +3,12 @@
 
 
 
-[Venera](https://github.com/venera-app/venera) 的**原生鸿蒙（ArkTS/ArkUI）移植**工程。
+**VenHM** 是一款面向 HarmonyOS 的原生漫画阅读器，在开源漫画源生态基础上持续开发。应用层、阅读器交互、图片管线与原生运行时均围绕 HarmonyOS 的 ArkTS/ArkUI 架构实现。
 
-- 上游：`venera`
-- 本工程：HarmonyOS `6.0.1(21)`，`runtimeOS: HarmonyOS`，bundle `com.venerahm.reader`
-- 语言/UI：ArkTS + ArkUI（声明式），原生 NAPI C++ 承载 QuickJS 漫画源运行时
-- 迁移计划与进度：[docs/MIGRATION_PLAN.md](docs/MIGRATION_PLAN.md) · [migration_status.yaml](migration_status.yaml)
+- 平台：HarmonyOS `6.0.1(21)`，`runtimeOS: HarmonyOS`，bundle `com.venerahm.reader`
+- 语言/UI：ArkTS + ArkUI（声明式）
+- 原生能力：NAPI C++ 承载 QuickJS 漫画源运行时
+- 项目状态与开发记录见 [docs/HANDOVER.md](docs/HANDOVER.md)
 
 ## 能力概览
 
@@ -18,13 +18,13 @@
 | 搜索/探索 | 源选择、关键字搜索、聚合搜索（无固定源数量上限）、分类与排行、筛选与标签路由 |
 | 详情 | 封面/作者/标签/简介、章节列表、评论、分享、图片查看与网络收藏 |
 | 阅读器 | 7 种模式（翻页/连续/瀑布、横竖、RTL）、双页拆分、点击分区、自动阅读、亮度、音量键、继续阅读位置 |
-| 阅读交互 | 整阅读窗口九宫格；进入正文菜单隐藏，中心唤出，菜单外点仅关闭不翻页（参考 Legado-E 默认行为，UI 为自有） |
+| 阅读交互 | 整阅读窗口九宫格；进入正文菜单隐藏，中心唤出，菜单外点仅关闭不翻页 |
 | 下载 | 前台/后台下载队列、并发与进度、断点续传校验、后台任务租约 |
 | 缓存 | 持久化图片缓存、容量上限与 LRU、统计与清理（不影响下载/历史） |
 | 数据 | 本地与网络收藏、历史与继续阅读位置、追更；不收集阅读时长/次数统计 |
 | 界面 | 统一浅灰画布、白色圆角分组卡片、固定方框原生矢量图标、悬浮底部导航 |
 
-尚未完成与已知限制见 [docs/FEATURE_PARITY.md](docs/FEATURE_PARITY.md) 与 [docs/HANDOVER.md](docs/HANDOVER.md)。
+功能状态与已知限制见 [docs/FEATURE_PARITY.md](docs/FEATURE_PARITY.md) 与 [docs/HANDOVER.md](docs/HANDOVER.md)。
 文档中的设备实测记录、构建哈希与逐步验证过程保留在 `docs/` 中，其中设备标识与本机路径已做脱敏。
 
 ## 工程结构
@@ -105,12 +105,10 @@ hvigorw --mode module -p product=default -p module=entry@default -p buildMode=de
 
 ## 许可证
 
-上游 Venera 为 GPL-3.0，本移植工程沿用同一许可，见 [LICENSE](LICENSE)。
+本项目采用 GPL-3.0 许可，见 [LICENSE](LICENSE)。
 内嵌的 QuickJS、Brotli 等第三方组件保留各自的许可证文本（`entry/src/main/cpp/*/LICENSE`、`entry/src/main/resources/rawfile/licenses/`）。
 
 ## 相关链接
-上游Venera仓库 [Venera](https://github.com/venera-app/venera)。
-
-Venera源链接  [Venera源](https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/index.json)。
+漫画源索引：[venera-configs](https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/index.json)。
 
 本开源项目已链接并认可 [LINUX DO 社区](https://linux.do/)。
