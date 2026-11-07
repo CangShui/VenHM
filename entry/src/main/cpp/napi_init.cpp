@@ -63,9 +63,11 @@ std::shared_ptr<venera::LifetimeRegistry> g_deferred_lifetime;
 // spans an uninterrupted outer entry AND its nested drains/callbacks. No lease is
 // held during an asynchronous HTTP wait, so network elapsed time is not charged.
 constexpr auto kMainEntryBudget = std::chrono::seconds(5);
+constexpr auto kMainDrainSlice = std::chrono::milliseconds(4);
 constexpr size_t kMainDrainJobQuota = 4096;
 struct MainBudget {
   std::chrono::steady_clock::time_point deadline;
+  std::chrono::steady_clock::time_point slice_deadline;
   size_t jobs = 0;
   uint64_t interrupted_owner = 0;
   bool interrupted = false, yielded = false;
@@ -89,8 +91,10 @@ int MainInterrupt(JSContext* ctx, void*) {
 }
 bool MainJobGate(void*) {
   if (!g_active_entries) return false;
+  // Yield BETWEEN source continuations, without interrupting a running script.
+  // Several ready HTTP responses must not monopolize one UI event-loop turn.
   if (g_closing || g_main_budget.interrupted || ++g_main_budget.jobs > kMainDrainJobQuota ||
-      std::chrono::steady_clock::now() >= g_main_budget.deadline) {
+      std::chrono::steady_clock::now() >= g_main_budget.slice_deadline) {
     if (!g_main_budget.yielded) ++g_main_drain_yields;
     g_main_budget.yielded = true;
     return false; // Keep the queue intact; resume on a later host event-loop turn.
@@ -148,7 +152,9 @@ bool EnterMainRuntimeLease() {
   if (g_closing || !g_runtime) return false;
   if (!g_active_entries) {
     g_main_budget = MainBudget{};
-    g_main_budget.deadline = std::chrono::steady_clock::now() + kMainEntryBudget;
+    const auto now = std::chrono::steady_clock::now();
+    g_main_budget.deadline = now + kMainEntryBudget;
+    g_main_budget.slice_deadline = now + kMainDrainSlice;
     JS_SetInterruptHandler(g_runtime->runtime(), MainInterrupt, nullptr);
   }
   ++g_active_entries; return true;

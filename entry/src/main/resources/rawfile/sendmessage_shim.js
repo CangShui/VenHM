@@ -17,6 +17,11 @@
   const native = globalThis.__nativeSendMessage;
 
   globalThis.sendMessage = function (message) {
+    // Log.info is disabled by the app's logging policy. HTML accessors emit
+    // many info records: discard them before QuickJS/ArkTS object conversion.
+    if (message && message.method === 'log' && message.level === 'info') {
+      return null;
+    }
     return native(message);
   };
 })();

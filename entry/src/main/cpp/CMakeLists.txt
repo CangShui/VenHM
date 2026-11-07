@@ -38,6 +38,9 @@ target_compile_definitions(quickjs PRIVATE
     CONFIG_VERSION="0.17.0"
     _GNU_SOURCE
 )
+# Source parsing runs through the interpreter even in development builds.
+# Retain debug symbols, but do not ship an unoptimized interpreter to devices.
+target_compile_options(quickjs PRIVATE "$<$<CONFIG:Debug>:-O2>")
 # libm is required for the math builtins; OHOS also provides liblog.
 target_link_libraries(quickjs PUBLIC m)
 

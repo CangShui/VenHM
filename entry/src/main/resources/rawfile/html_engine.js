@@ -110,6 +110,53 @@
     });
   }
 
+  /**
+   * HTML5 tree construction inserts an implicit <tbody> when <tr> appears
+   * directly under <table>. The literal tree built below has no such node, so
+   * selectors such as `table.itg > tbody > tr` would never match real pages
+   * (E-Hentai emits `<table class="itg gltc"><tr>...`).
+   *
+   * Wrap each contiguous run of direct <tr> children in a synthetic <tbody>.
+   * Sources written for package:html/browser DOM see the same shape.
+   */
+  function normalizeTables(root) {
+    (function walk(node) {
+      for (let i = 0; i < node.children.length; i++) {
+        const child = node.children[i];
+        if (child.type !== 'element') {
+          continue;
+        }
+        walk(child);
+        if (child.tag !== 'table') {
+          continue;
+        }
+        let index = 0;
+        while (index < child.children.length) {
+          const candidate = child.children[index];
+          if (candidate.type !== 'element' || candidate.tag !== 'tr') {
+            index++;
+            continue;
+          }
+          const tbody = {
+            type: 'element', tag: 'tbody', attrs: {}, children: [], parent: child
+          };
+          while (index < child.children.length) {
+            const row = child.children[index];
+            if (row.type !== 'element' || row.tag !== 'tr') {
+              break;
+            }
+            row.parent = tbody;
+            tbody.children.push(row);
+            child.children.splice(index, 1);
+          }
+          tbody.parent = child;
+          child.children.splice(index, 0, tbody);
+          index++;
+        }
+      }
+    })(root);
+  }
+
   function parseHtml(html) {
     const root = {
       type: 'document', tag: '#document', attrs: {}, children: [], parent: null
@@ -117,6 +164,7 @@
     const stack = [root];
     let i = 0;
     const length = html.length;
+    let lowerHtml;
 
     function appendText(text) {
       if (!text) {
@@ -196,7 +244,8 @@
         if (RAW_TEXT_ELEMENTS[parsed.tag] === 1) {
           // Consume raw text up to the matching close tag.
           const closeTag = '</' + parsed.tag;
-          const closeIndex = html.toLowerCase().indexOf(closeTag, end + 1);
+          if (lowerHtml === undefined) { lowerHtml = html.toLowerCase(); }
+          const closeIndex = lowerHtml.indexOf(closeTag, end + 1);
           const rawEnd = closeIndex < 0 ? length : closeIndex;
           const raw = html.substring(end + 1, rawEnd);
           if (raw) {
@@ -212,6 +261,7 @@
       }
       i = end + 1;
     }
+    normalizeTables(root);
     return root;
   }
 
@@ -267,7 +317,8 @@
     function flush() {
       const compound = buffer.trim();
       if (compound) {
-        tokens.push({ combinator: tokens.length === 0 ? ' ' : combinator, compound: compound });
+        tokens.push({ combinator: tokens.length === 0 ? ' ' : combinator,
+          compound: compileCompound(compound) });
       }
       buffer = '';
     }
@@ -310,16 +361,16 @@
     return tokens;
   }
 
+  function compileCompound(compound) {
+    return compound.match(/([#.]?[A-Za-z0-9_\-*]+)|(\[[^\]]+\])|(:[a-zA-Z-]+(?:\([^)]*\))?)/g) || [];
+  }
+
   function matchCompound(node, compound) {
     if (node.type !== 'element') {
       return false;
     }
-    const pattern = /([#.]?[A-Za-z0-9_\-*]+)|(\[[^\]]+\])|(:[a-zA-Z-]+(?:\([^)]*\))?)/g;
-    let match = pattern.exec(compound);
-    let sawAny = false;
-    while (match) {
-      sawAny = true;
-      const token = match[0];
+    for (let index = 0; index < compound.length; index++) {
+      const token = compound[index];
       if (token[0] === '#') {
         if ((node.attrs.id || '') !== token.substring(1)) {
           return false;
@@ -342,9 +393,8 @@
           return false;
         }
       }
-      match = pattern.exec(compound);
     }
-    return sawAny;
+    return compound.length > 0;
   }
 
   function matchAttribute(node, expression) {
@@ -429,7 +479,7 @@
       return matchNth(argument[1], siblings.length - position);
     }
     if (name === 'not' && argument) {
-      return !matchCompound(node, argument[1].trim());
+      return !matchCompound(node, compileCompound(argument[1].trim()));
     }
     if (name === 'empty') {
       return node.children.length === 0;
@@ -465,8 +515,7 @@
     return !isNaN(exact) && position === exact;
   }
 
-  function matchesSelector(node, selector) {
-    const groups = parseSelector(selector);
+  function matchesSelector(node, groups) {
     for (let g = 0; g < groups.length; g++) {
       if (matchesGroup(node, groups[g])) {
         return true;
@@ -643,17 +692,19 @@
     return 'unknown';
   }
 
-  function findElements(document, scope, selector) {
+  function findElements(document, scope, selector, firstOnly = false) {
     const results = [];
+    const groups = parseSelector(selector);
     const start = scope === null ? document.root : scope;
     (function walk(node) {
       for (let i = 0; i < node.children.length; i++) {
         const child = node.children[i];
         if (child.type === 'element') {
-          if (matchesSelector(child, selector)) {
+          if (matchesSelector(child, groups)) {
             results.push(child);
+            if (firstOnly) { return true; }
           }
-          walk(child);
+          if (walk(child)) { return true; }
         }
       }
     })(start);
@@ -692,7 +743,7 @@
 
     switch (action) {
       case 'querySelector': {
-        const found = findElements(document, document.root, message['query']);
+        const found = findElements(document, document.root, message['query'], true);
         return found.length > 0 ? found[0].__index : null;
       }
       case 'querySelectorAll': {
@@ -701,7 +752,7 @@
       }
       case 'dom_querySelector': {
         const scope = nodeAt(message['key']);
-        const found = findElements(document, scope, message['query']);
+        const found = findElements(document, scope, message['query'], true);
         return found.length > 0 ? found[0].__index : null;
       }
       case 'dom_querySelectorAll': {
@@ -711,7 +762,10 @@
       }
       case 'getText': {
         const node = nodeAt(message['key']);
-        return node === null ? null : textOf(node).trim();
+        // package:html's Element.text concatenates text nodes without
+        // trimming. Scripts rely on that exact value (E-Hentai compares
+        // " Add to Favorites" with its leading space).
+        return node === null ? null : textOf(node);
       }
       case 'getAttributes': {
         const node = nodeAt(message['key']);
@@ -776,7 +830,7 @@
         return node === null ? null : node.tag;
       }
       case 'getElementById': {
-        const found = findElements(document, document.root, '#' + message['id']);
+        const found = findElements(document, document.root, '#' + message['id'], true);
         return found.length > 0 ? found[0].__index : null;
       }
       case 'getPreviousSibling': {

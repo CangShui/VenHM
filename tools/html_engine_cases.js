@@ -97,5 +97,16 @@ check('first src decoded once', attrs('img').src, '//first/a&b');
 check('first empty boolean attribute retained', attrs('input').disabled, '');
 check('inherited-name attributes are ordinary own data', [attrs('section').constructor,attrs('section').__proto__,attrs('section').tostring], ['first','plain','literal']);
 
+// HTML5 tree construction: a <tr> directly under <table> is wrapped in an
+// implicit <tbody>. E-Hentai emits this shape; selectors written for a browser
+// DOM must find the rows.
+const tableHtml = `<table class="itg gltc"><tr><td><div class="cs">Manga</div></td></tr></table>`;
+check('implicit tbody selector', query(tableHtml, 'table.itg.gltc > tbody > tr').length, 1);
+check('no literal direct tr after tbody normalization', query(tableHtml, 'table.itg.gltc > tr').length, 0);
+
+// package:html's Element.text is raw text content, including leading/trailing
+// spaces. E-Hentai's " Add to Favorites" check depends on that space.
+check('text preserves surrounding whitespace', text('<a id="favoritelink"><img src="x"> Add to Favorites</a>', '#favoritelink'), ' Add to Favorites');
+
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);
