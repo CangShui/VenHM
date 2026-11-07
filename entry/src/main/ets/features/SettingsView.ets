@@ -127,6 +127,16 @@ export struct SettingsView {
               Text('bundle: com.venerahm.reader').fontSize(11).fontColor(UiTheme.muted)
             }.alignItems(HorizontalAlign.Start).layoutWeight(1)
           }.width('100%').padding(18)
+          Divider().color(UiTheme.line).margin({ left: 80, right: 18 })
+          UiSettingsRow({
+            title: '开发者设置', subtitle: '调试、自检与验收工具', icon: 'info',
+            tint: '#6487CF', tone: '#EDF2FF',
+            onTap: () => {
+              router.pushUrl({ url: 'pages/UsabilityPage' }).catch(() => {
+                promptAction.showToast({ message: '打开开发者设置失败，请稍后重试' });
+              });
+            }
+          })
         }.width('100%').backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius)
       }.width('100%').padding({ left: UiTheme.gutter, right: UiTheme.gutter, bottom: UiTheme.bottomInset })
     }.width('100%').height('100%').backgroundColor(UiTheme.page).scrollBar(BarState.Off)

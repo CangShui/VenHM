@@ -18,7 +18,7 @@ import { SourceAccountUsability } from '../features/SourceAccountUsability';
 import { UiTheme, UiPageHeader, UiSectionHeading } from '../components/UiKit';
 import { UiStyles } from '../components/UiModifiers';
 
-/** Optional diagnostics, never claims that a logic test proves the entire UI. */
+/** Developer settings: diagnostics, self-tests and acceptance tools. */
 @Entry
 @Component
 struct UsabilityPage {
@@ -262,7 +262,7 @@ struct UsabilityPage {
   build() {
     Scroll() {
       Column() {
-        UiPageHeader({ title: '离线可用性验收', subtitle: '诊断工具与手动验收入口', onBack: () => { router.back(); } })
+        UiPageHeader({ title: '开发者设置', subtitle: '调试、自检与验收工具', onBack: () => { router.back(); } })
         Column() {
           Text('离线用例不联网；标注“联网/公开”的按钮会访问外网。均不输入真实账号。数据库样本只操作随机测试记录并清理；本地样本仅在点击后生成。')
             .fontSize(13).fontColor(UiTheme.secondary).lineHeight(21).width('100%').padding(20)

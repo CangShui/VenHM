@@ -325,26 +325,6 @@ struct HistoryPage {
     }
   }
 
-  private async openOfflineCheck(): Promise<void> {
-    if (this.busy()) {
-      return;
-    }
-    this.navigationKey = 'offline-check';
-    try {
-      await router.pushUrl({ url: 'pages/UsabilityPage' });
-    } catch (error) {
-      if (!this.disposed) {
-        const message = error instanceof Error ? error.message : String(error);
-        promptAction.showToast({ message: `打开离线验收失败：${message}` });
-      }
-    } finally {
-      if (!this.disposed) {
-        this.navigationKey = '';
-        this.refreshWhenReady();
-      }
-    }
-  }
-
   private selectedItems(): History[] {
     return this.items.filter((item: History) => this.isSelected(item));
   }
@@ -578,18 +558,6 @@ struct HistoryPage {
   build() {
     Column() {
       this.buildToolbar()
-      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-        Text('无需联网，可验证阅读与历史保存')
-          .fontSize(11).fontColor(UiTheme.secondary).margin({ right: 12, bottom: 8 })
-        Button('离线验收', { type: ButtonType.Normal })
-          .attributeModifier(UiStyles.secondary).margin({ bottom: 8 })
-          .enabled(!this.busy())
-          .onClick(() => {
-            this.openOfflineCheck();
-          })
-      }
-      .width('100%')
-      .padding({ left: UiTheme.gutter, right: UiTheme.gutter, bottom: 10 })
       Divider().color(UiTheme.line)
       if (this.items.length === 0 && this.loading) {
         Column() { LoadingView({ message: '正在加载阅读历史…' }) }.layoutWeight(1)

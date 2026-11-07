@@ -6,7 +6,6 @@ import { SourceRepositories, SourceRepository } from '../source/SourceRepository
 import { SourceInstaller } from '../source/SourceInstaller';
 import { InstalledSource } from '../storage/SourceDao';
 import { JsRuntimeStatus } from '../source/JsRuntime';
-import { JsEngine } from '../source/JsEngine';
 import { AppContext } from '../foundation/AppContext';
 import { AppInit } from '../foundation/AppInit';
 import { RepositoryParams } from '../model/RouteParams';
@@ -217,20 +216,6 @@ struct SourceManagerPage {
               Text(JsRuntimeStatus.unavailableReason).fontSize(12).fontColor(UiTheme.danger).lineHeight(20)
             }
             Text(`源脚本目录: ${AppContext.sourceDir}`).fontSize(11).fontColor(UiTheme.muted).lineHeight(18)
-            Button('重新自检').attributeModifier(UiStyles.secondary).onClick(() => {
-              try {
-                const result = JsEngine.evaluate(
-                  '(() => { const a = [1,2,3].map(x => x * 2); ' +
-                  'return JSON.stringify({sum: a.reduce((p,c) => p+c, 0), n: a.length}); })()',
-                  '<smoke>');
-                promptAction.showToast({ message: `自检结果: ${result}`, duration: 4000 });
-              } catch (error) {
-                promptAction.showToast({
-                  message: `自检失败: ${error instanceof Error ? error.message : error}`,
-                  duration: 4000
-                });
-              }
-            })
           }.alignItems(HorizontalAlign.Start).width('100%').padding(20)
             .backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius)
 
