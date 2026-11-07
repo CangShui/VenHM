@@ -24,11 +24,11 @@ function page(n=1000,mode='galleryLeftToRight',size=1){tasks.clear();saves=[];ca
  p.loading=false;p.progressReady=true;p.mode=mode;p.epId='ch';p.chapterIds=['ch','next'];p.sourceKey='s';p.comicId='c';
  p.images=Array.from({length:n},(_,i)=>`page-${i}`);p.options.readerScreenPicNumberForPortrait=size;p.rebuildPresentation();return p;}
 function test(name,fn){try{fn();count++;console.log('PASS '+name);}catch(e){failures++;console.error('FAIL '+name+': '+e.message);}}
-test('List and Swiper lazily construct pages with one-neighbor cache, never chapter-wide ForEach',()=>{
+test('List and Swiper lazily construct pages with bounded neighbor caches, never chapter-wide ForEach',()=>{
  const list=raw.slice(raw.indexOf('  continuousList()'),raw.indexOf('  galleryImage('));
  const swiper=raw.slice(raw.indexOf('  gallerySwiper()'),raw.indexOf('  build()'));
  assert.match(list,/LazyForEach\(this\.flowSource/);assert.match(swiper,/LazyForEach\(this\.spreadSource/);
- assert.match(list,/\.cachedCount\(1\)/);assert.match(swiper,/\.cachedCount\(1\)/);
+ assert.match(list,/\.cachedCount\(2\)/);assert.match(swiper,/\.cachedCount\(1\)/);
  assert.doesNotMatch(raw,/ForEach\(this\.display(?:Images|Spreads)/);
  assert.doesNotMatch(swiper,/\.lazy\(/,'Swiper API21 uses LazyForEach, not invented .lazy API');
 });
@@ -72,6 +72,40 @@ test('chapter-switch forced flush preserves outgoing chapter even with a pending
  assert.equal(saves.length,1);assert.equal(saves[0].epId,'ch');assert.equal(saves[0].page,21);
  p.epId='next';p.currentPage=0;p.rebuildPresentation();p.saveProgress();tick(1000);
  assert.equal(saves.length,2);assert.equal(saves[1].epId,'next');assert.equal(saves[1].page,1);assert.equal('readDurationMs' in saves[1],false);
+});
+test('multi-image decoder budget follows physical cell width rather than full source width',()=>{
+ for(const columns of [1,3,5]){
+  const p=page(100,'galleryLeftToRight',columns);
+  p.viewportWidth=400;p.getUIContext=()=>({vp2px:w=>w*3.29});
+  assert.equal(p.imageDecodeWidth(),Math.ceil(2632/columns));
+ }
+ const p=page(100,'waterfallTopToBottom');p.viewportWidth=400;
+ p.getUIContext=()=>({vp2px:w=>w*3.29});assert.equal(p.imageDecodeWidth(),2632);
+ p.viewportWidth=0;assert.equal(p.imageDecodeWidth(),0);
+ for(const rows of [1,3,5]){
+  const v=page(100,'galleryTopToBottom',rows);v.viewportHeight=800;
+  v.getUIContext=()=>({vp2px:h=>h*3.54});assert.equal(v.imageDecodeHeight(),Math.ceil(5664/rows));
+ }
+ p.viewportHeight=800;assert.equal(p.imageDecodeHeight(),0,'continuous strips retain their full length');
+});
+test('scrolling defers synchronous progress writes and page tracking does not reset unzoomed images',()=>{
+ const p=page(1000,'waterfallTopToBottom'),zoom=p.zoomReset;
+ p.restorePage=-1;p.scrolling=true;
+ for(let i=1;i<50;i++){p.updatePage(i);tick(500);}
+ assert.equal(saves.length,0);assert.equal(tasks.size,1);assert.equal(p.zoomReset,zoom);
+ p.scrolling=false;tick(500);assert.equal(saves.length,1);assert.equal(saves[0].page,50);
+ p.zoomed=true;p.updatePage(51);assert.ok(p.zoomReset>zoom);assert.equal(p.zoomed,false);
+ p.scrolling=true;p.updatePage(52);p.onPageHide();
+ assert.equal(saves.at(-1).page,53);assert.equal(tasks.size,0);
+});
+test('flow ratios use image identity and survive chapter revisits without triggering scroll restores',()=>{
+ const p=page(100,'waterfallTopToBottom');
+ p.imageRatios.set('page-10',.5);p.epId='next';p.rebuildPresentation();p.epId='ch';p.rebuildPresentation();
+ assert.equal(p.imageRatios.get('page-10'),.5);
+ assert.match(raw,/initialRatio: this\.imageRatios\.get\(url\)/);
+ assert.doesNotMatch(raw,/imageRatios\.clear\(\)/);
+ p.restorePage=-1;p.onFlowImageSize(0,p.renderGeneration,600,1200);
+ assert.equal(calls.length,0);assert.equal(p.layoutPending,false);
 });
 console.log(`${count} passed, ${failures} failed; bounded demand simulation + production render contracts, not device mount measurement.`);
 if(failures)process.exitCode=1;

@@ -77,7 +77,21 @@ function fakeFs() {
     unlinkSync: p => fsNode.unlinkSync(p),
     renameSync: (from, to) => fsNode.renameSync(from, to),
     listFileSync: p => fsNode.readdirSync(p),
-    readTextSync: p => fsNode.readFileSync(p, 'utf8')
+    readTextSync: p => fsNode.readFileSync(p, 'utf8'),
+    open: (p, mode) => new Promise((resolve, reject) =>
+      fsNode.open(p, (mode & OM.CREATE) ? 'w' : (mode & OM.WRITE_ONLY) ? 'r+' : 'r',
+        (error, fd) => error ? reject(error) : resolve({ fd }))),
+    close: handle => new Promise((resolve, reject) =>
+      fsNode.close(handle.fd ?? handle, error => error ? reject(error) : resolve())),
+    stat: p => new Promise((resolve, reject) =>
+      (typeof p === 'number' ? fsNode.fstat : fsNode.stat)(p,
+        (error, stat) => error ? reject(error) : resolve(stat))),
+    read: (fd, buffer) => new Promise((resolve, reject) =>
+      fsNode.read(fd, Buffer.from(buffer), 0, buffer.byteLength, 0,
+        (error, count) => error ? reject(error) : resolve(count))),
+    write: (fd, buffer) => new Promise((resolve, reject) =>
+      fsNode.write(fd, Buffer.from(buffer), 0, buffer.byteLength, 0,
+        (error, count) => error ? reject(error) : resolve(count)))
   };
 }
 
@@ -469,6 +483,51 @@ process.on('beforeExit', () => {
     assert.notEqual(rewritten[0], 0, 'the damaged payload was replaced with valid bytes');
   });
 
+  await test('async image cache payloads never use synchronous read/write APIs', async () => {
+    const { context, store } = cacheSandbox(tempDir('async-io'), 1024 * 1024);
+    store.size();
+    context.fs.readSync = () => { throw Error('synchronous payload read'); };
+    const writeSync = context.fs.writeSync;
+    context.fs.writeSync = (fd, data) => {
+      assert.equal(typeof data, 'string', 'only small metadata may use synchronous writes');
+      return writeSync(fd, data);
+    };
+    await store.putAsync('page', bytesOf([4, 5, 6]));
+    assert.deepEqual(Array.from(new Uint8Array(await store.getAsync('page'))), [4, 5, 6]);
+    assert.equal(store.size(), 3);
+    assert.equal(await store.getAsync('missing'), undefined);
+    await assert.rejects(store.putAsync('oversized', new ArrayBuffer(2 * 1024 * 1024)));
+  });
+  await test('same-key async writes serialize and retain the final payload and accounting', async () => {
+    const { store } = cacheSandbox(tempDir('async-same-key'), 1024);
+    await Promise.all([store.putAsync('page', bytesOf([1, 2, 3])),
+      store.putAsync('page', bytesOf([8, 9]))]);
+    assert.deepEqual(Array.from(new Uint8Array(await store.getAsync('page'))), [8, 9]);
+    assert.equal(store.entryCount(), 1);assert.equal(store.size(), 2);
+  });
+  await test('clearing while an async write is pending never resurrects the payload', async () => {
+    const dir = tempDir('async-clear'), { context, store } = cacheSandbox(dir, 1024);
+    const write = context.fs.write;
+    let release, started;
+    const gate = new Promise(resolve => { started = resolve; });
+    context.fs.write = async (fd, bytes) => {
+      const count = await write(fd, bytes);started();
+      await new Promise(resolve => { release = resolve; });return count;
+    };
+    const pending = store.putAsync('page', bytesOf([1, 2, 3]));
+    await gate;store.clear();release();await pending;
+    assert.equal(store.size(), 0);assert.equal(store.entryCount(), 0);
+    assert.equal(fsNode.readdirSync(dir).filter(n => n.endsWith('.img')).length, 0);
+    assert.equal(await store.getAsync('page'), undefined);
+  });
+  await test('short async writes leave the old complete payload readable', async () => {
+    const { context, store } = cacheSandbox(tempDir('async-short'), 1024);
+    await store.putAsync('page', bytesOf([7, 8, 9]));
+    context.fs.write = async () => 1;
+    await assert.rejects(store.putAsync('page', bytesOf([1, 2, 3])), /写入不完整/);
+    assert.deepEqual(Array.from(new Uint8Array(await store.getAsync('page'))), [7, 8, 9]);
+    assert.equal(store.size(), 3);
+  });
   console.log(`PASS ${count} cache store / payload / image-loader disk cache cases ` +
     '(real temp filesystem, fake transport; not device proof).');
   finished = true;

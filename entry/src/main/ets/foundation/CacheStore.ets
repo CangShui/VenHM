@@ -79,6 +79,8 @@ export class CacheStore {
   private dirty: boolean = false;
   private flushTimer: number = -1;
   private evictedCount: number = 0;
+  private generation: number = 0;
+  private readonly pendingWrites: Map<string, Promise<void>> = new Map<string, Promise<void>>();
 
   constructor(directory: string, suffix: string = CacheStore.DEFAULT_SUFFIX,
     maxBytes: number = CacheStore.DEFAULT_MAX_BYTES) {
@@ -204,6 +206,46 @@ export class CacheStore {
   }
 
   /**
+   * Async counterpart of {@link get}.
+   *
+   * Payload I/O runs asynchronously; accounting retains the synchronous API's
+   * LRU and cache-miss semantics.
+   */
+  async getAsync(key: string): Promise<ArrayBuffer | undefined> {
+    if (key.length === 0) {
+      return undefined;
+    }
+    this.load();
+    const generation = this.generation;
+    try {
+      const bytes = await this.readFileAsync(key);
+      if (generation !== this.generation) { return undefined; }
+      const known = this.entries.get(key);
+      if (bytes === undefined) {
+        if (known !== undefined) {
+          this.forget(key);
+          this.scheduleFlush();
+        }
+        return undefined;
+      }
+      if (known === undefined) {
+        this.adopt(key, bytes.byteLength);
+      } else if (known.size !== bytes.byteLength) {
+        this.totalBytes += bytes.byteLength - known.size;
+        known.size = bytes.byteLength;
+      }
+      this.bump(key);
+      return bytes;
+    } catch (error) {
+      if (generation !== this.generation) { return undefined; }
+      this.forget(key);
+      this.scheduleFlush();
+      Log.warn('CacheStore', `缓存读取失败，按未命中处理：${CacheStore.messageOf(error)}`);
+      return undefined;
+    }
+  }
+
+  /**
    * Store one entry, enforcing the cap.
    *
    * Throws when the single entry is larger than the whole cap (evicting the rest
@@ -223,6 +265,47 @@ export class CacheStore {
     }
     this.load();
     this.writeFile(key, bytes);
+    this.commitPut(key, size);
+  }
+
+  /**
+   * Async payload write with an atomic commit. Same-key writers serialize, and
+   * clearing the cache invalidates writes that are still in flight.
+   */
+  async putAsync(key: string, bytes: ArrayBuffer): Promise<void> {
+    if (key.length === 0) {
+      throw new Error('缓存键为空，拒绝写入');
+    }
+    const size = bytes.byteLength;
+    if (size <= 0) {
+      throw new Error('缓存内容为空，拒绝写入');
+    }
+    if (size > this.maxBytesValue) {
+      throw new Error(`缓存单项 ${size} 字节超过上限 ${this.maxBytesValue} 字节，已拒绝写入`);
+    }
+    this.load();
+    const generation = this.generation;
+    const previous = this.pendingWrites.get(key) ?? Promise.resolve();
+    const write = previous.catch((): void => {}).then(async (): Promise<void> => {
+      if (generation !== this.generation) { return; }
+      const temporary = await this.writeFileAsync(key, bytes);
+      if (generation !== this.generation || size > this.maxBytesValue) {
+        try { fs.unlinkSync(temporary); } catch (error) { /* cleared already */ }
+        return;
+      }
+      // No await between the generation check, rename and accounting: clear()
+      // cannot interleave a late write into an already-cleared cache.
+      fs.renameSync(temporary, this.pathFor(key));
+      this.commitPut(key, size);
+    });
+    this.pendingWrites.set(key, write);
+    try { await write; }
+    finally {
+      if (this.pendingWrites.get(key) === write) { this.pendingWrites.delete(key); }
+    }
+  }
+
+  private commitPut(key: string, size: number): void {
     const known = this.entries.get(key);
     if (known !== undefined) {
       this.totalBytes -= known.size;
@@ -266,6 +349,7 @@ export class CacheStore {
    */
   clear(): number {
     this.load();
+    this.generation++;
     let removed = 0;
     const facts = this.scanFiles();
     if (facts !== undefined) {
@@ -741,6 +825,33 @@ export class CacheStore {
     }
   }
 
+  private async readFileAsync(key: string): Promise<ArrayBuffer | undefined> {
+    const path = this.pathFor(key);
+    let handle: fs.File | undefined = undefined;
+    try {
+      handle = await fs.open(path, fs.OpenMode.READ_ONLY);
+      const size = (await fs.stat(handle.fd)).size;
+      if (size <= 0) {
+        return undefined;
+      }
+      const bytes = new ArrayBuffer(size);
+      const count = await fs.read(handle.fd, bytes);
+      if (count === size) {
+        return bytes;
+      }
+      if (count <= 0) {
+        return undefined;
+      }
+      return bytes.slice(0, count);
+    } catch (error) {
+      return undefined;
+    } finally {
+      if (handle !== undefined) {
+        try { await fs.close(handle); } catch (error) { /* already closed */ }
+      }
+    }
+  }
+
   private writeFile(key: string, bytes: ArrayBuffer): void {
     this.ensureDirectory();
     const path = this.pathFor(key);
@@ -757,6 +868,23 @@ export class CacheStore {
     if (written !== bytes.byteLength) {
       throw new Error(`缓存写入不完整：期望 ${bytes.byteLength} 字节，实际 ${written} 字节`);
     }
+  }
+
+  private async writeFileAsync(key: string, bytes: ArrayBuffer): Promise<string> {
+    this.ensureDirectory();
+    const path = this.pathFor(key);
+    const temporary = `${path}${CacheStore.PART_SUFFIX}`;
+    const handle = await fs.open(temporary,
+      fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+    try {
+      const count = await fs.write(handle.fd, bytes);
+      if (count !== bytes.byteLength) {
+        throw new Error(`缓存写入不完整：期望 ${bytes.byteLength} 字节，实际 ${count} 字节`);
+      }
+    } finally {
+      try { await fs.close(handle); } catch (error) { /* already closed */ }
+    }
+    return temporary;
   }
 
   private deleteFile(key: string): boolean {

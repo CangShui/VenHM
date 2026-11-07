@@ -4,6 +4,7 @@ import { util } from '@kit.ArkTS';
 import { Log } from '../foundation/Log';
 import { CookieJar } from './CookieJar';
 import { ContentDecoding } from './ContentDecoding';
+import { RequestCancellation } from './RequestCancellation';
 
 /**
  * HTTP response wrapper.
@@ -25,6 +26,7 @@ export class HttpResponse {
 }
 
 export class HttpRequestOptions {
+  cancellation?: RequestCancellation;
   traceId: string = '';
   headers: Map<string, string> = new Map<string, string>();
   /** Send a JSON body and set Content-Type accordingly. */
@@ -121,12 +123,14 @@ export class HttpClient {
     let lastError: Object = new Error('request failed');
     const attempts = options.retries + 1;
     for (let attempt = 0; attempt < attempts; attempt++) {
+      if (options.cancellation?.cancelled) { throw new Error('IMAGE_REQUEST_CANCELLED'); }
       try {
         Log.audit(trace, 'HTTP尝试', `次数=${attempt + 1}/${attempts}；连接超时=${options.connectTimeoutMs}ms；读取超时=${options.readTimeoutMs}ms`);
         const response = await HttpClient.attempt(url, method, options);
         Log.audit(trace, 'HTTP响应返回', `状态=${response.status}；二进制字节=${response.bytes?.byteLength ?? 0}；文本长度=${response.body.length}；正文不落盘`);
         return response;
       } catch (error) {
+        if (options.cancellation?.cancelled) { throw new Error('IMAGE_REQUEST_CANCELLED'); }
         lastError = error;
         const message = describeError(error).replace(/https?:\/\/\S+/g, '[URL]');
         Log.audit(trace, 'HTTP尝试异常', `方法=${method}；次数=${attempt + 1}/${attempts}；原因=${message}`);
@@ -147,7 +151,13 @@ export class HttpClient {
   private static async attempt(url: string, method: http.RequestMethod,
                                options: HttpRequestOptions): Promise<HttpResponse> {
     const request = http.createHttp();
+    let destroyed: boolean = false;
+    const destroy = (): void => {
+      if (!destroyed) { destroyed = true; request.destroy(); }
+    };
+    const subscription = options.cancellation?.subscribe(destroy) ?? 0;
     try {
+      if (options.cancellation?.cancelled) { throw new Error('IMAGE_REQUEST_CANCELLED'); }
       // Never mutate caller-owned headers (the same options can be retried).
       const headers = new Map<string, string>(options.headers);
       const jarHeader = options.useCookieJar ? CookieJar.header(url) : '';
@@ -202,6 +212,7 @@ export class HttpClient {
       Log.audit(options.traceId, 'HTTP正文适配', `带正文=${requestOptions.extraData !== undefined}；空正文不传SDK extraData；二进制子视图精确复制`);
 
       const response = await request.request(url, requestOptions);
+      if (options.cancellation?.cancelled) { throw new Error('IMAGE_REQUEST_CANCELLED'); }
       // Preserve the raw Set-Cookie shape before recordToHeaders flattens
       // string[] values; even a 401 response can establish login cookies.
       if (options.useCookieJar) { CookieJar.receive(url, response.header); }
@@ -239,7 +250,8 @@ export class HttpClient {
       // The retry loop above owns logging; rethrow so it can decide.
       throw error instanceof Error ? error : new Error(describeError(error));
     } finally {
-      request.destroy();
+      options.cancellation?.unsubscribe(subscription);
+      destroy();
     }
   }
 
@@ -274,9 +286,11 @@ export class HttpClient {
     return HttpClient.request(url, http.RequestMethod.GET, options);
   }
 
-  static async getBytes(url: string, headers?: Map<string, string>, trace: string = ''): Promise<HttpResponse> {
+  static async getBytes(url: string, headers?: Map<string, string>, trace: string = '',
+    cancellation?: RequestCancellation): Promise<HttpResponse> {
     const options = new HttpRequestOptions();
     options.traceId = trace;
+    options.cancellation = cancellation;
     if (headers !== undefined) {
       options.headers = headers;
     }

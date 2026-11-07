@@ -9,7 +9,7 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const clean = code => code.replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/\bexport /g, '');
 const audit = (trace, stage, message) => fs.appendFileSync(log, `TraceID=${trace} [${stage}] ${message}\n`);
 function load(file, name, scope = {}, cut) {
-  let code = clean(read(file));
+  let code = clean(read(file)).replace(/\r\n/g, '\n');
   if (name === 'ComicDetailsPage') {
     const start = code.indexOf('  @Builder\n  favoritePanel()');
     const end = code.indexOf('  private async copyMetadata');

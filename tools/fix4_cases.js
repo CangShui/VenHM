@@ -120,12 +120,12 @@ check('a size change on the visible item no longer yanks vertical-continuous scr
   assert.equal(p.layoutPending,false,'no anchor restore for items below');
 });
 
-check('a size change strictly above the viewport still restores the reading anchor',()=>{
+check('late size changes above the viewport never snap a partially read page to START',()=>{
   const h=readerHarness();
   const p=flowPage(h);
   p.onFlowImageSize(0,p.renderGeneration,0,300);
-  assert.equal(p.layoutPending,true);
-  assert.equal(p.restorePage,p.sourceToDisplay(p.currentPage));
+  assert.equal(p.layoutPending,false);
+  assert.equal(p.restorePage,-1);
 });
 
 check('scrolling and the post-scroll cooldown suppress anchor restores',()=>{
@@ -140,7 +140,7 @@ check('scrolling and the post-scroll cooldown suppress anchor restores',()=>{
   assert.equal(p.layoutPending,false,'restore suppressed right after a scroll');
   h.setNow(Date.now()+700);
   p.onFlowImageSize(0,p.renderGeneration,0,301);
-  assert.equal(p.layoutPending,true,'restore resumes once the cooldown expires');
+  assert.equal(p.layoutPending,false,'a cooldown expiry must not re-enable decode-triggered jumps');
 });
 
 check('gallery modes and stale generations never schedule anchor restores',()=>{

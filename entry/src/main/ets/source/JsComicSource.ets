@@ -845,6 +845,13 @@ export class ComicSourceParser {
     '    explore: !!(s.explore && s.explore.length),\n' +
     '    loadInfo: !!(s.comic && s.comic.loadInfo),\n' +
     '    loadEp: !!(s.comic && s.comic.loadEp),\n' +
+    '    loadThumbnails: !!(s.comic && typeof s.comic.loadThumbnails === "function"),\n' +
+    '    loadComments: !!(s.comic && typeof s.comic.loadComments === "function"),\n' +
+    '    loadChapterComments: !!(s.comic && typeof s.comic.loadChapterComments === "function"),\n' +
+    '    sendComment: !!(s.comic && typeof s.comic.sendComment === "function"),\n' +
+    '    sendChapterComment: !!(s.comic && typeof s.comic.sendChapterComment === "function"),\n' +
+    '    likeComment: !!(s.comic && typeof s.comic.likeComment === "function"),\n' +
+    '    voteComment: !!(s.comic && typeof s.comic.voteComment === "function"),\n' +
     '    onImageLoad: !!(s.comic && s.comic.onImageLoad),\n' +
     '    onThumbnailLoad: !!(s.comic && s.comic.onThumbnailLoad),\n' +
     '    onClickTag: !!(s.comic && typeof s.comic.onClickTag === "function"),\n' +
@@ -854,6 +861,11 @@ export class ComicSourceParser {
     '    rankingLoad: !!(s.categoryComics && s.categoryComics.ranking && typeof s.categoryComics.ranking.load === "function"),\n' +
     '    rankingNext: !!(s.categoryComics && s.categoryComics.ranking && typeof s.categoryComics.ranking.loadWithNext === "function"),\n' +
     '    favorites: !!s.favorites,\n' +
+    '    favoritesPage: !!(s.favorites && typeof s.favorites.loadComics === "function"),\n' +
+    '    favoritesNext: !!(s.favorites && typeof s.favorites.loadNext === "function"),\n' +
+    '    favoritesFolders: !!(s.favorites && typeof s.favorites.loadFolders === "function"),\n' +
+    '    favoritesMutation: !!(s.favorites && typeof s.favorites.addOrDelFavorite === "function"),\n' +
+    '    favoritesMultiFolder: !!(s.favorites && s.favorites.multiFolder === true),\n' +
     '    account: !!s.account,\n' +
     '    passwordLogin: !!(s.account && typeof s.account.login === "function"),\n' +
     '    settings: !!s.settings,\n' +

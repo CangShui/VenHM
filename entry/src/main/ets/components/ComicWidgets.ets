@@ -8,6 +8,7 @@ import { ImageRequests } from '../source/ImageRequests';
 import { ImageRequestConfig } from '../source/ComicSource';
 import { ReaderImageLayout } from '../features/ReaderImageLayout';
 import { ReaderTapPolicy } from '../features/ReaderTapPolicy';
+import { ImageLoadQueue, ImageLoadTicket } from '../network/ImageLoadQueue';
 
 /** Resolved request for one image (url possibly rewritten by the source). */
 class ImageRequest {
@@ -38,7 +39,12 @@ export struct AsyncComicImage {
   @Prop objectFit: ImageFit = ImageFit.Cover;
   /** Continuous reading uses the decoded aspect ratio, never cropped poster sizing. */
   @Prop naturalHeight: boolean = false;
+  /** Decode cap in physical pixels; the screen never needs the full 4K source width. */
+  @Prop decodeMaxWidth: number = 0;
+  @Prop decodeMaxHeight: number = 0;
   @State decodedRatio: number = 2 / 3;
+  @Prop initialRatio: number = 2 / 3;
+  onRatioKnown?: (ratio: number) => void;
   /** When set, the source's onImageLoad hook supplies headers / a new url. */
   @Prop @Watch('reloadImage') sourceKey: string = '';
   @Prop @Watch('reloadImage') comicId: string = '';
@@ -49,6 +55,8 @@ export struct AsyncComicImage {
   @Prop @Watch('resetZoom') splitWideImage: boolean = false;
   @Prop @Watch('resetZoom') splitWideImageInvert: boolean = false;
   @Prop @Watch('resetZoom') zoomReset: number = 0;
+  /** Reader focus page: its queued image producer must not wait behind prefetch. */
+  @Prop @Watch('priorityChanged') priority: boolean = false;
   onZoomChanged?: (zoomed: boolean) => void;
   onReadyChanged?: (ready: boolean) => void;
   /** The reader owns a separate window-wide single-tap dispatcher. */
@@ -80,14 +88,27 @@ export struct AsyncComicImage {
   private gestureTrace: string = '';
   private ownedLease?: ImageLease;
   private ownedTrace: string = '';
+  private lastConfig?: ImageRequestConfig = undefined;
+  private loadTicket?: ImageLoadTicket;
 
   private releaseOwned(): void {
+    if (this.loadTicket !== undefined) {
+      ImageLoadQueue.cancel(this.loadTicket);
+      this.loadTicket = undefined;
+    }
     if (this.ownedTrace.length > 0) { ImageLoader.cancelOwned(this.ownedTrace); this.ownedTrace = ''; }
     const lease = this.ownedLease;
     this.ownedLease = undefined;
+    this.lastConfig = undefined;
     // The loader owns decoded maps. Retire only this consumer's idempotent lease;
     // another visible/reused component may be rendering the same cached map.
     lease?.release();
+  }
+
+  private priorityChanged(): void {
+    if (this.loadTicket !== undefined) { ImageLoadQueue.reprioritize(this.loadTicket, this.priority); }
+    if (!this.priority || this.disposed || this.lastConfig === undefined) { return; }
+    ImageLoader.promoteRequest(this.lastConfig, this.decodeMaxWidth, this.decodeMaxHeight);
   }
   @State pixelMap: image.PixelMap | undefined = undefined;
   @State failed: boolean = false;
@@ -126,6 +147,7 @@ export struct AsyncComicImage {
     this.cancelSingleTap();
     this.failed = false;
     this.pixelMap = undefined;
+    this.loadStarted = false;
     this.load();
     Log.audit('image-retry', '用户重试图片', '重新发起同一次请求；不记录地址与正文');
   }
@@ -186,10 +208,10 @@ export struct AsyncComicImage {
   }
 
   private async resolveRequest(url: string, sourceKey: string, comicId: string,
-    epId: string, thumbnail: boolean): Promise<ImageRequest> {
+    epId: string, thumbnail: boolean, trace: string): Promise<ImageRequest> {
     const request = new ImageRequest();
     request.config.url = url;
-    request.trace = ImageRequest.uniqueTrace();
+    request.trace = trace;
     if (sourceKey.length === 0) { return request; }
     const source = SourceManager.find(sourceKey);
     request.config = await ImageRequests.resolve(source, url, thumbnail,
@@ -207,21 +229,30 @@ export struct AsyncComicImage {
     this.pixelMap = undefined;
     this.notifyReady(false);
     this.releaseOwned();
+    this.decodedRatio = Number.isFinite(this.initialRatio) && this.initialRatio > 0 ? this.initialRatio : 2 / 3;
     const thumbnail = this.thumbnail;
-    let trace: string = '';
+    const trace = ImageRequest.uniqueTrace();
     let received: ImageLease | undefined = undefined;
     if (this.url.length === 0) {
       this.failed = true;
       return;
     }
     this.failed = false;
-    this.resolveRequest(this.url, this.sourceKey, this.comicId, this.epId, this.thumbnail)
+    const ticket = ImageLoadQueue.enqueue(trace, this.priority);
+    this.loadTicket = ticket;
+    ticket.ready.then(() => {
+      if (ticket.cancelled || this.disposed || version !== this.requestVersion || identity !== this.identity()) {
+        throw new Error('STALE_IMAGE_REQUEST');
+      }
+      return this.resolveRequest(this.url, this.sourceKey, this.comicId, this.epId, thumbnail, trace);
+    })
       .then((request: ImageRequest) => {
         if (this.disposed || version !== this.requestVersion || identity !== this.identity()) { throw new Error('STALE_IMAGE_REQUEST'); }
-        trace = request.trace;
         this.ownedTrace = trace;
+        this.lastConfig = request.config;
         return ImageLoader.acquireRequest(request.config, trace,
-          (): boolean => !this.disposed && version === this.requestVersion && identity === this.identity(), thumbnail);
+          (): boolean => !this.disposed && version === this.requestVersion && identity === this.identity(),
+          thumbnail, this.priority, this.decodeMaxWidth, this.decodeMaxHeight);
       })
       .then(async (lease: ImageLease) => {
         received = lease;
@@ -243,6 +274,7 @@ export struct AsyncComicImage {
           }
           if (!ReaderImageLayout.validSize(info.size.width, info.size.height)) { throw new Error('阅读图片尺寸无效'); }
           this.decodedRatio = info.size.width / info.size.height;
+          this.onRatioKnown?.(this.decodedRatio);
         }
         this.pixelMap = value;
         this.ownedLease = lease;
@@ -262,6 +294,9 @@ export struct AsyncComicImage {
         this.pixelMap = undefined;
         this.failed = true;
         this.notifyReady(false);
+      }).finally((): void => {
+        ImageLoadQueue.finish(ticket);
+        if (this.loadTicket === ticket) { this.loadTicket = undefined; }
       });
   }
 

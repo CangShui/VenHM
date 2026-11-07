@@ -8,7 +8,7 @@ const root=path.resolve(__dirname,'..'),folder=path.join(root,'logs/reader-bounc
 fs.mkdirSync(folder,{recursive:true});
 const read=p=>fs.readFileSync(path.join(root,p),'utf8');
 const clean=p=>read(p).replace(/^import\b.*;\r?\n/gm,'').replace(/\bexport /g,'');
-let count=0,finished=false;const EXPECTED=12;
+let count=0,finished=false;const EXPECTED=13;
 process.on('beforeExit',()=>{if(!finished){console.error(`READER_CONTRACTS_INCOMPLETE ${count}/${EXPECTED}`);process.exitCode=1}});
 function test(name,fn){fn();count++;console.log('PASS '+name)}
 
@@ -130,6 +130,15 @@ test('the slider jump rejects out-of-range or fractional page numbers',()=>{
   assert.match(body,/Math\.floor\(actual\) !== actual/);
   assert.match(body,/this\.pageSlider = actual \+ 1;/);
   assert.match(body,/this\.saveProgress\(\);/);
+});
+
+test('long page-slider jumps skip animation instead of walking every intermediate page',()=>{
+  const page=read('entry/src/main/ets/pages/ReaderPage.ets');
+  const body=methodSource(page,'private seekPage(actual: number): void {');
+  assert.match(body,/const previousDisplay = this\.sourceToDisplay\(this\.currentPage\);/);
+  assert.match(body,/Math\.abs\(display - previousDisplay\) <= 1/);
+  assert.match(body,/changeIndex\(display, animate\)/);
+  assert.match(body,/scrollToIndex\(display, animate\)/);
 });
 
 test('auto-speed dialog lets its slider and buttons receive taps',()=>{

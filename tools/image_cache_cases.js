@@ -30,6 +30,13 @@ function environment(){
         return {bytes,release:async()=>releases.push('pixel')};
       },release:async()=>releases.push('decoder')})}
   });
+  Object.assign(context.fs, {
+    open: async (p,m) => context.fs.openSync(p,m),
+    close: async h => context.fs.closeSync(h),
+    stat: async p => context.fs.statSync(p),
+    read: async (fd,b) => context.fs.readSync(fd,b),
+    write: async (fd,b) => { context.fs.writeSync(fd,b); return b.byteLength; }
+  });
   // ImageLoader now persists through CacheStore; without it the loader degrades
   // to memory-only and the disk-hit assertions would silently stop testing disk.
   vm.runInContext(stripTypeScriptTypes(read('entry/src/main/ets/foundation/CacheStore.ets')+'\n'+

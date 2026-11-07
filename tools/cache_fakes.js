@@ -42,7 +42,21 @@ function fakeFs() {
     unlinkSync: p => fsNode.unlinkSync(p),
     renameSync: (from, to) => fsNode.renameSync(from, to),
     listFileSync: p => fsNode.readdirSync(p),
-    readTextSync: p => fsNode.readFileSync(p, 'utf8')
+    readTextSync: p => fsNode.readFileSync(p, 'utf8'),
+    open: (p, mode) => new Promise((resolve, reject) =>
+      fsNode.open(p, (mode & OM.CREATE) ? 'w' : (mode & OM.WRITE_ONLY) ? 'r+' : 'r',
+        (error, fd) => error ? reject(error) : resolve({ fd }))),
+    close: handle => new Promise((resolve, reject) =>
+      fsNode.close(handle.fd ?? handle, error => error ? reject(error) : resolve())),
+    stat: p => new Promise((resolve, reject) =>
+      (typeof p === 'number' ? fsNode.fstat : fsNode.stat)(p,
+        (error, stat) => error ? reject(error) : resolve(stat))),
+    read: (fd, buffer) => new Promise((resolve, reject) =>
+      fsNode.read(fd, Buffer.from(buffer), 0, buffer.byteLength, 0,
+        (error, count) => error ? reject(error) : resolve(count))),
+    write: (fd, buffer) => new Promise((resolve, reject) =>
+      fsNode.write(fd, Buffer.from(buffer), 0, buffer.byteLength, 0,
+        (error, count) => error ? reject(error) : resolve(count)))
   };
 }
 

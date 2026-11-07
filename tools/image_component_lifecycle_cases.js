@@ -24,7 +24,9 @@ function environment(){
     Log:{audit:(t,s,m)=>fs.appendFileSync(log,`TraceID=${t} [${s}] ${m}\n`),warn:(t,m)=>warnings.push(m)}
   });
   const geometry=fs.readFileSync(path.join(root,'entry/src/main/ets/features/ReaderImageLayout.ets'),'utf8').replace(/\bexport /g,'');
-  vm.runInContext(stripTypeScriptTypes(geometry+'\n'+source,{mode:'transform'})+'\nglobalThis.Component=AsyncComicImage;',ctx);
+  const queue=fs.readFileSync(path.join(root,'entry/src/main/ets/network/ImageLoadQueue.ets'),'utf8')
+    .replace(/^import .*;\r?\n/gm,'').replace(/\bexport /g,'');
+  vm.runInContext(stripTypeScriptTypes(queue+'\n'+geometry+'\n'+source,{mode:'transform'})+'\nglobalThis.Component=AsyncComicImage;',ctx);
   const p=new ctx.Component();p.url='u';p.sourceKey='fixture';
   return {p,requests,rejections,warnings,cancels,configs,resolved};
 }

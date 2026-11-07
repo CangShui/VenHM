@@ -63,6 +63,8 @@ struct ReaderPage {
   private zoomedImages: Set<number> = new Set<number>();
   /** Decoded readiness belongs to one render generation, never a URL-list load. */
   private readyImages: Set<number> = new Set<number>();
+  /** Decoded aspect ratios keyed by image URL; survives chapter switches and revisits. */
+  private imageRatios: Map<string, number> = new Map<string, number>();
   private visibleFirst: number = 0;
   private visibleLast: number = 0;
   /** Guards anchor restores that would otherwise fight the reader's scrolling. */
@@ -442,6 +444,9 @@ struct ReaderPage {
     if (this.progressTimer >= 0 || !this.progressReady || this.disposed) { return; }
     this.progressTimer = setTimeout(() => {
       this.progressTimer = -1;
+      // HistoryDao writes synchronously and notifies shelf/history listeners.
+      // Keep that work outside touch/fling frames; hide/exit still force-flush.
+      if (this.scrolling) { this.saveProgress(); return; }
       this.flushProgress();
     }, 500);
   }
@@ -578,7 +583,9 @@ struct ReaderPage {
       this.images.length, this.imagesPerScreen(), this.options.showSingleImageOnFirstPage,
       ReaderModes.isReversed(this.mode)) : ReaderModes.toActualIndex(this.mode, displayIndex, this.images.length);
     if (actual !== this.currentPage) {
-      this.resetZoom();
+      // An ordinary visible-index update does not invalidate every image's
+      // zoom/readiness watchers. Reset only when a transform actually exists.
+      if (this.zoomed || this.pressImage >= 0 || this.zoomedImages.size > 0) { this.resetZoom(); }
       this.currentPage = actual;
       this.requestedPage = actual + 1;
       this.pageSlider = actual + 1;
@@ -589,6 +596,7 @@ struct ReaderPage {
   private seekPage(actual: number): void {
     if (this.loading || !this.progressReady || this.disposed || !this.visible ||
       !Number.isFinite(actual) || Math.floor(actual) !== actual || actual < 0 || actual >= this.images.length) { return; }
+    const previousDisplay = this.sourceToDisplay(this.currentPage);
     this.resetZoom();
     this.currentPage = actual;
     this.requestedPage = actual + 1;
@@ -596,10 +604,14 @@ struct ReaderPage {
     const display = this.sourceToDisplay(actual);
     this.restorePage = display;
     this.saveProgress();
+    // A page-slider jump is not a page turn. Animating a first-to-last jump
+    // makes List/Swiper walk every intermediate page, mounting and loading all
+    // of them before the destination. Keep animation for adjacent turns only.
+    const animate = this.options.enablePageAnimation && Math.abs(display - previousDisplay) <= 1;
     if (ReaderModes.isGallery(this.mode)) {
-      this.swiperController.changeIndex(display, this.options.enablePageAnimation);
+      this.swiperController.changeIndex(display, animate);
     } else {
-      this.listScroller.scrollToIndex(display, this.options.enablePageAnimation);
+      this.listScroller.scrollToIndex(display, animate);
     }
     Log.audit(`reader-seek-${Date.now()}`, '跳页', `存储页=${actual + 1}；显示索引=${display}；模式=${this.mode}`);
   }
@@ -1026,6 +1038,26 @@ struct ReaderPage {
     return this.isVerticalFlow() ? `${100 - 2 * margin}%` : '100%';
   }
 
+  /** Physical pixel width of the reading surface; used to cap decoder output. */
+  private imageDecodeWidth(): number {
+    if (!Number.isFinite(this.viewportWidth) || this.viewportWidth <= 0) { return 0; }
+    const pixels = this.getUIContext().vp2px(this.viewportWidth);
+    // Two screen samples retain double-tap detail without decoding a 4K page
+    // for every small cell in a horizontal multi-image spread.
+    const columns = ReaderModes.isGallery(this.mode) && this.mode !== 'galleryTopToBottom' ?
+      this.imagesPerScreen() : 1;
+    return Number.isFinite(pixels) && pixels > 0 ? Math.ceil(pixels * 2 / columns) : 0;
+  }
+
+  private imageDecodeHeight(): number {
+    // Continuous vertical pages must retain their full strip length.
+    if (!ReaderModes.isGallery(this.mode) || !Number.isFinite(this.viewportHeight) ||
+      this.viewportHeight <= 0) { return 0; }
+    const pixels = this.getUIContext().vp2px(this.viewportHeight);
+    const rows = this.mode === 'galleryTopToBottom' ? this.imagesPerScreen() : 1;
+    return Number.isFinite(pixels) && pixels > 0 ? Math.ceil(pixels * 2 / rows) : 0;
+  }
+
   private onViewportSize(width: number, height: number): void {
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 ||
       (width === this.viewportWidth && height === this.viewportHeight)) { return; }
@@ -1057,14 +1089,10 @@ struct ReaderPage {
   }
 
   private onFlowImageSize(display: number, generation: number, oldHeight: number, height: number): void {
-    if (generation !== this.renderGeneration || !this.isVerticalFlow() || this.scrolling ||
-      oldHeight === height || Date.now() - this.lastUserScrollAt < 600) { return; }
-    // Only a change strictly ABOVE the first visible item shifts the reader and
-    // needs an anchor restore. Restoring for the visible item itself (its own
-    // decode completes or a tall page re-lays out) pulled the list back to that
-    // item's top on every change, which made scrolling down feel like it bounced.
-    if (display >= this.visibleFirst) { return; }
-    this.scheduleAnchorRestore();
+    // List owns scrolling during image layout. Re-seeking START here discards
+    // the intra-page offset and snaps a partially read tall page to its top.
+    // Explicit seek/rotation/chapter transitions own their separate anchors.
+    void display; void generation; void oldHeight; void height;
   }
 
   private restoreWaterfall(): void {
@@ -1446,9 +1474,15 @@ struct ReaderPage {
         singleTapEnabled: false,
         onReaderDoubleTap: () => { this.cancelCanvasTap(); },
         zoomReset: zoomGeneration,
+        priority: actual === this.currentPage,
         onZoomChanged: (value: boolean) => { this.onImageZoom(actual, zoomGeneration, value); },
         onReadyChanged: (value: boolean) => { this.onImageReady(actual, generation, value); },
         naturalHeight: this.isVerticalFlow(),
+        decodeMaxWidth: this.imageDecodeWidth() * (this.isVerticalFlow() && this.options.splitDualPage ? 2 : 1),
+        initialRatio: this.imageRatios.get(url) ?? 2 / 3,
+        onRatioKnown: (ratio: number) => {
+          if (!this.disposed && generation === this.renderGeneration) { this.imageRatios.set(url, ratio); }
+        },
         splitWideImage: this.isVerticalFlow() && this.options.splitDualPage,
         splitWideImageInvert: this.isVerticalFlow() && this.options.splitDualPageInvert,
         objectFit: ImageFit.Contain,
@@ -1490,7 +1524,8 @@ struct ReaderPage {
     .layoutWeight(1)
     .width(this.flowWidth())
     .constraintSize({ maxWidth: this.isVerticalFlow() && this.options.limitImageWidth ? 900 : undefined })
-    .cachedCount(1)
+    // Cache two neighboring pages per side for idle-time preparation.
+    .cachedCount(2)
     .listDirection(ReaderModes.isVertical(this.mode) ? Axis.Vertical : Axis.Horizontal)
     // Up/down modes must stop at the edge; a spring effect looks like a bounce
     // that undoes the page turn.
@@ -1526,8 +1561,11 @@ struct ReaderPage {
         singleTapEnabled: false,
         onReaderDoubleTap: () => { this.cancelCanvasTap(); },
         zoomReset: zoomGeneration,
+        priority: this.sourceToDisplay(actual) === this.sourceToDisplay(this.currentPage),
         onZoomChanged: (value: boolean) => { this.onImageZoom(actual, zoomGeneration, value); },
         onReadyChanged: (value: boolean) => { this.onImageReady(actual, generation, value); },
+        decodeMaxWidth: this.imageDecodeWidth(),
+        decodeMaxHeight: this.imageDecodeHeight(),
         objectFit: ImageFit.Contain,
         sourceKey: this.sourceKey,
         comicId: this.comicId,
