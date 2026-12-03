@@ -141,7 +141,7 @@ struct SourceAccountPage {
                 .width(46).height(46).borderRadius(15).backgroundColor(UiTheme.accentSoft)
               Text('凭据仅由你输入').fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink)
             }.width('100%')
-            Text('请在设备上自行输入账号或Cookie，不要发到聊天。日志只记录步骤与结果，不记录凭据。')
+            Text('登录信息仅保存在本机。')
               .fontSize(13).fontColor(UiTheme.secondary).lineHeight(21).width('100%')
           }.width('100%').padding(20).backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius)
           if (this.loading) { LoadingProgress().width(32).height(32).color(UiTheme.accent).margin({ top: 20 }) }
@@ -191,7 +191,7 @@ struct SourceAccountPage {
           }
           if (this.status.length > 0) {
             Text(this.status).fontSize(13).fontColor(UiTheme.success).width('100%').padding(18)
-              .backgroundColor('#E5F7F1').borderRadius(18).margin({ top: 16 })
+              .backgroundColor(UiTheme.green).borderRadius(18).margin({ top: 16 })
           }
           if (this.error.length > 0) {
             Text(this.error).fontSize(13).fontColor(UiTheme.danger).width('100%').padding(18)

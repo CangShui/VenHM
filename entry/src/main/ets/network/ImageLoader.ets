@@ -11,6 +11,23 @@ import { ImageRequestConfig } from '../source/ComicSource';
 import { ImagePipeline } from './ImagePipeline';
 import { RequestCancellation } from './RequestCancellation';
 
+/** The original encoded GIF, after any source response processing. */
+export class GifData {
+  readonly bytes?: ArrayBuffer;
+  readonly path: string;
+  constructor(bytes?: ArrayBuffer, path: string = '') {
+    this.bytes = bytes;
+    this.path = path;
+  }
+
+  static fromBytes(bytes: ArrayBuffer): GifData | undefined {
+    if (bytes.byteLength < 6) { return undefined; }
+    const header = new Uint8Array(bytes, 0, 6);
+    return header[0] === 71 && header[1] === 73 && header[2] === 70 && header[3] === 56 &&
+      (header[4] === 55 || header[4] === 57) && header[5] === 97 ? new GifData(bytes) : undefined;
+  }
+}
+
 /**
  * One consumer's hold on a decoded image.
  *
@@ -23,14 +40,16 @@ export class ImageLease {
   readonly pixelMap: image.PixelMap;
   readonly width: number;
   readonly height: number;
+  readonly gif?: GifData;
   private released: boolean = false;
   private holds: number = 1;
   private readonly retire: () => void;
-  constructor(pixelMap: image.PixelMap, retire: () => void, width: number = 0, height: number = 0) {
+  constructor(pixelMap: image.PixelMap, retire: () => void, width: number = 0, height: number = 0, gif?: GifData) {
     this.pixelMap = pixelMap;
     this.retire = retire;
     this.width = width;
     this.height = height;
+    this.gif = gif;
   }
   release(): void {
     if (this.released) { return; }
@@ -44,7 +63,7 @@ export class ImageLease {
   retain(): ImageLease | undefined {
     if (this.released) { return undefined; }
     this.holds++;
-    return new ImageLease(this.pixelMap, (): void => { this.drop(); }, this.width, this.height);
+    return new ImageLease(this.pixelMap, (): void => { this.drop(); }, this.width, this.height, this.gif);
   }
 }
 
@@ -72,12 +91,14 @@ class SharedEntry {
   bytes: number = 0;
   width: number = 0;
   height: number = 0;
+  gif?: GifData;
 }
 
 class DecodedPixels {
   readonly pixel: image.PixelMap;
   readonly width: number;
   readonly height: number;
+  gif?: GifData;
   constructor(pixel: image.PixelMap, width: number = 0, height: number = 0) {
     this.pixel = pixel;
     this.width = width;
@@ -314,15 +335,19 @@ export class ImageLoader {
   }
 
   private static async decodeBytes(bytes: ArrayBuffer, maxWidth: number = 0,
-    maxHeight: number = 0): Promise<DecodedPixels> {
+    maxHeight: number = 0, keepGif: boolean = true): Promise<DecodedPixels> {
     const source = image.createImageSource(bytes);
-    try { return await ImageLoader.decodeSource(source, maxWidth, maxHeight); }
+    try {
+      const decoded = await ImageLoader.decodeSource(source, maxWidth, maxHeight);
+      if (keepGif) { decoded.gif = GifData.fromBytes(bytes); }
+      return decoded;
+    }
     finally { await source.release(); }
   }
 
   private static async decodePlainBytes(bytes: ArrayBuffer, maxWidth: number = 0,
     maxHeight: number = 0): Promise<image.PixelMap> {
-    return (await ImageLoader.decodeBytes(bytes, maxWidth, maxHeight)).pixel;
+    return (await ImageLoader.decodeBytes(bytes, maxWidth, maxHeight, false)).pixel;
   }
 
   /**
@@ -342,7 +367,11 @@ export class ImageLoader {
     const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
     try {
       const source = image.createImageSource(file.fd);
-      try { return await ImageLoader.decodeSource(source, maxWidth, maxHeight); }
+      try {
+        const decoded = await ImageLoader.decodeSource(source, maxWidth, maxHeight);
+        if (path.toLowerCase().endsWith('.gif')) { decoded.gif = new GifData(undefined, path); }
+        return decoded;
+      }
       finally { await source.release(); }
     } finally {
       fs.closeSync(file);
@@ -360,9 +389,19 @@ export class ImageLoader {
   private static releasePixel(entry: SharedEntry): void {
     const pixel = entry.pixel;
     entry.pixel = undefined;
+    entry.gif = undefined;
     if (pixel !== undefined) {
       pixel.release().catch((): void => { Log.warn('ImageLoader', '图片缓存释放失败'); });
     }
+  }
+
+  private static populateLeaseEntry(entry: SharedEntry, decoded: DecodedPixels): void {
+    entry.pixel = decoded.pixel;
+    entry.width = decoded.width;
+    entry.height = decoded.height;
+    entry.gif = decoded.gif;
+    entry.bytes = ImageLoader.pixelBytes(decoded.pixel, decoded.width, decoded.height) +
+      (decoded.gif?.bytes?.byteLength ?? 0);
   }
 
   private static trimLeases(): void {
@@ -438,7 +477,7 @@ export class ImageLoader {
     }
     Log.audit(trace, '图片逻辑内存命中', '直接复用已解码内存缓存；跳过队列与源钩子');
     return new ImageLease(cached.pixel, (): void => { ImageLoader.releaseConsumer(key, cached); },
-      cached.width, cached.height);
+      cached.width, cached.height, cached.gif);
   }
 
   /** True when a revisited page is already on local disk and can bypass network/hook queues. */
@@ -495,7 +534,7 @@ export class ImageLoader {
       const pixel = await Promise.race([pending, cancelled]);
       if (joined.cancelled || !shouldContinue()) { throw new Error('IMAGE_REQUEST_CANCELLED'); }
       ImageLoader.consumers.delete(trace);
-      return new ImageLease(pixel, retire, joined.width, joined.height);
+      return new ImageLease(pixel, retire, joined.width, joined.height, joined.gif);
     } catch (error) {
       retire();
       const message = String(error);
@@ -527,10 +566,7 @@ export class ImageLoader {
           throw new Error('IMAGE_REQUEST_CANCELLED');
         }
         entry.settled = true;
-        entry.pixel = decoded.pixel;
-        entry.width = decoded.width;
-        entry.height = decoded.height;
-        entry.bytes = ImageLoader.pixelBytes(decoded.pixel, decoded.width, decoded.height);
+        ImageLoader.populateLeaseEntry(entry, decoded);
         ImageLoader.storeLeaseEntry(key, entry);
         Log.audit(trace, '图片逻辑磁盘命中', '直接解码本地缓存；跳过网络队列与源钩子');
         return decoded.pixel;
@@ -566,10 +602,7 @@ export class ImageLoader {
       }
       // Dynamic request: private pipeline run owned by exactly this consumer.
       const bytes = await ImagePipeline.fetch(config, trace, shouldContinue, onImageProgress);
-      const decoder = image.createImageSource(bytes);
-      let decoded: DecodedPixels;
-      try { decoded = await ImageLoader.decodeSource(decoder, maxWidth, maxHeight); }
-      finally { await decoder.release(); }
+      const decoded = await ImageLoader.decodeBytes(bytes, maxWidth, maxHeight);
       const pixel = decoded.pixel;
       let done = false;
       return new ImageLease(pixel, (): void => {
@@ -579,7 +612,7 @@ export class ImageLoader {
         pixel.release().catch((error: Object) => {
           Log.audit(trace, '图片租赁释放异常', '动态请求PixelMap释放失败，不记录地址');
         });
-      }, decoded.width, decoded.height);
+      }, decoded.width, decoded.height, decoded.gif);
     }
 
     const diskKey = imageCacheKey(config.url, config.headers, CookieJar.header(config.url), config.modifyImage);
@@ -592,7 +625,7 @@ export class ImageLoader {
       if (logicalKey.length > 0) { ImageLoader.bindLogical(logicalKey, diskKey, config.url); }
       Log.audit(trace, '图片租约返回', '命中已解码的内存缓存；未重复下载或变换');
       return new ImageLease(cached.pixel, (): void => { ImageLoader.releaseConsumer(key, cached); },
-        cached.width, cached.height);
+        cached.width, cached.height, cached.gif);
     }
     let entry = ImageLoader.shared.get(key);
     if (entry === undefined) {
@@ -641,7 +674,7 @@ export class ImageLoader {
       if (onImageProgress !== undefined) { joined.listeners.delete(onImageProgress); }
       ImageLoader.consumers.delete(trace);
       if (logicalKey.length > 0) { ImageLoader.bindLogical(logicalKey, diskKey, config.url); }
-      return new ImageLease(pixel, retire, joined.width, joined.height);
+      return new ImageLease(pixel, retire, joined.width, joined.height, joined.gif);
     } catch (error) {
       retire();
       throw new Error(String(error));
@@ -666,7 +699,7 @@ export class ImageLoader {
       memCached.consumers++;
       ImageLoader.bindLogical(logicalKey, diskKey, config.url);
       return new ImageLease(memCached.pixel, (): void => { ImageLoader.releaseConsumer(key, memCached); },
-        memCached.width, memCached.height);
+        memCached.width, memCached.height, memCached.gif);
     }
     const store = ImageLoader.diskCache();
     if (store !== undefined) {
@@ -683,14 +716,11 @@ export class ImageLoader {
           diskEntry.key = key;
           diskEntry.settled = true;
           diskEntry.consumers = 1;
-          diskEntry.pixel = decoded.pixel;
-          diskEntry.width = decoded.width;
-          diskEntry.height = decoded.height;
-          diskEntry.bytes = ImageLoader.pixelBytes(decoded.pixel, decoded.width, decoded.height);
+          ImageLoader.populateLeaseEntry(diskEntry, decoded);
           ImageLoader.storeLeaseEntry(key, diskEntry);
           ImageLoader.bindLogical(logicalKey, diskKey, config.url);
           return new ImageLease(decoded.pixel, (): void => { ImageLoader.releaseConsumer(key, diskEntry); },
-            decoded.width, decoded.height);
+            decoded.width, decoded.height, decoded.gif);
         } catch (decodeError) {
           if (String(decodeError).indexOf('IMAGE_REQUEST_CANCELLED') >= 0) { throw new Error(String(decodeError)); }
           try { store.remove(diskKey); } catch (removeError) { /* ignore */ }
@@ -707,10 +737,7 @@ export class ImageLoader {
     entry.key = key;
     entry.settled = true;
     entry.consumers = 1;
-    entry.pixel = decoded.pixel;
-    entry.width = decoded.width;
-    entry.height = decoded.height;
-    entry.bytes = ImageLoader.pixelBytes(decoded.pixel, decoded.width, decoded.height);
+    ImageLoader.populateLeaseEntry(entry, decoded);
     ImageLoader.storeLeaseEntry(key, entry);
     if (store !== undefined) {
       try { await store.putAsync(diskKey, bytes); }
@@ -718,7 +745,7 @@ export class ImageLoader {
     }
     ImageLoader.bindLogical(logicalKey, diskKey, config.url);
     return new ImageLease(decoded.pixel, (): void => { ImageLoader.releaseConsumer(key, entry); },
-      decoded.width, decoded.height);
+      decoded.width, decoded.height, decoded.gif);
   }
 
   private static releaseConsumer(key: string, entry: SharedEntry): void {
@@ -766,10 +793,7 @@ export class ImageLoader {
           throw new Error('IMAGE_REQUEST_CANCELLED');
         }
         entry.settled = true;
-        entry.pixel = pixel;
-        entry.width = decoded.width;
-        entry.height = decoded.height;
-        entry.bytes = ImageLoader.pixelBytes(pixel, decoded.width, decoded.height);
+        ImageLoader.populateLeaseEntry(entry, decoded);
         ImageLoader.storeLeaseEntry(key, entry);
         Log.audit(trace, '图片租约返回', '下载/变换/解码完成并加入内存缓存');
         return pixel;
@@ -798,9 +822,7 @@ export class ImageLoader {
         if (count !== bytes.byteLength) { throw new Error('本地图片读取不完整'); }
       } finally { fs.closeSync(handle); }
       const modified = await ImageTransforms.apply(bytes, config.modifyImage, trace);
-      const decoder = image.createImageSource(modified);
-      try { return await ImageLoader.decodeSource(decoder, maxWidth, maxHeight); }
-      finally { await decoder.release(); }
+      return ImageLoader.decodeBytes(modified, maxWidth, maxHeight);
     }
     const store = ImageLoader.diskCache();
     if (store !== undefined) {
@@ -818,10 +840,7 @@ export class ImageLoader {
     const bytes = await ImageTransforms.apply(response.bytes, config.modifyImage, trace,
       (): boolean => !cancellation?.cancelled);
     if (cancellation?.cancelled) { throw new Error('IMAGE_REQUEST_CANCELLED'); }
-    const decoder = image.createImageSource(bytes);
-    let decoded: DecodedPixels;
-    try { decoded = await ImageLoader.decodeSource(decoder, maxWidth, maxHeight); }
-    finally { await decoder.release(); }
+    const decoded = await ImageLoader.decodeBytes(bytes, maxWidth, maxHeight);
     if (store === undefined) {
       return decoded;
     }

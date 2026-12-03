@@ -13,6 +13,7 @@ import { RankingParams } from '../model/RouteParams';
 /** Landing only: each entry preserves its exact target/param in a routed result page. */
 @Component
 export struct CategoryView {
+  @Prop @Watch('refreshSourcesOnReturn') hostRevision: number = 0;
   @State sourceNames: string[] = [];
   @State sourceIndex: number = -1;
   @State selectedSourceKey: string = '';
@@ -51,13 +52,32 @@ export struct CategoryView {
     SelectedSource.unsubscribe(this.subscription);
   }
 
+  private refreshSourcesOnReturn(): void {
+    if (!this.initialized || this.disposed) { return; }
+    const selected = SelectedSource.initialize();
+    const keys = SourceManager.all().filter((source: ComicSource) => source.key !== 'local')
+      .map((source: ComicSource) => source.key);
+    if (keys.join(',') === this.sourceKeys.join(',') && selected === this.selectedSourceKey) { return; }
+    this.selectedSourceKey = selected;
+    this.reloadSources();
+  }
+
+  private openSourceManager(): void {
+    router.pushUrl({ url: 'pages/SourceManagerPage' }).catch(() => { this.error = '无法打开源管理'; });
+  }
+
   private reloadSources(): void {
     if (!this.initialized) { this.aboutToAppear(); return; }
-    const sources = SourceManager.all();
+    const sources = SourceManager.all().filter((source: ComicSource) => source.key !== 'local');
     this.sourceKeys = sources.map((source: ComicSource) => source.key);
     this.sourceNames = sources.map((source: ComicSource) => source.name);
     this.sourceIndex = this.sourceKeys.indexOf(this.selectedSourceKey);
     this.loadCategories();
+  }
+
+  private supportsCategories(): boolean {
+    const source = SourceManager.find(this.selectedSourceKey);
+    return source?.categoryData !== undefined || source?.loadCategoryData !== undefined;
   }
 
   private async loadCategories(): Promise<void> {
@@ -135,8 +155,15 @@ export struct CategoryView {
       }.width('100%').padding({ left: 20, right: 20, top: 4, bottom: 16 })
       if (!this.ready) {
         LoadingView({ message: '正在初始化…' }).layoutWeight(1)
+      } else if (this.sourceNames.length === 0 && this.initialized) {
+        Column({ space: 12 }) {
+          Text('还没有在线漫画源').fontSize(18).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink)
+          Button('添加漫画源').attributeModifier(UiStyles.primary).onClick(() => { this.openSourceManager(); })
+        }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center)
       } else if (this.loading) {
         LoadingView({ message: '正在加载分类…' }).layoutWeight(1)
+      } else if (this.initialized && !this.supportsCategories()) {
+        EmptyView({ message: '此源没有分类，请在上方切换漫画源' }).layoutWeight(1)
       } else if (this.error.length > 0) {
         ErrorView({ message: this.error, onRetry: () => { this.reloadSources(); } }).layoutWeight(1)
       } else if (this.sourceNames.length === 0) {
@@ -153,16 +180,16 @@ export struct CategoryView {
                 Text(part.title).fontSize(17).fontWeight(FontWeight.Bold).fontColor(UiTheme.ink).width('100%')
                 Flex({ wrap: FlexWrap.Wrap }) {
                   ForEach(part.items, (item: CategoryItem) => {
-                    Text(item.label).fontSize(13).fontColor('#333333').backgroundColor('#F1F3F5')
+                    Text(item.label).fontSize(13).fontColor(UiTheme.ink).backgroundColor(UiTheme.control)
                       .borderRadius(14).padding({ left: 14, right: 14, top: 12, bottom: 12 })
                       .margin({ right: 8, bottom: 8 }).onClick(() => { this.openCategory(item); })
                   }, (item: CategoryItem, index: number) => `${index}:${item.page}:${item.label}`)
                 }.width('100%')
               }.alignItems(HorizontalAlign.Start).width('100%').padding(18).backgroundColor(UiTheme.surface).borderRadius(24)
             }, (part: CategoryPart, index: number) => `${index}:${part.title}`)
-          }.width('100%').padding({ left: 20, right: 20, bottom: 8 })
+          }.width('100%').padding({ left: 20, right: 20, bottom: UiTheme.bottomInset })
         }.layoutWeight(1).scrollBar(BarState.Off)
       }
-    }.width('100%').height('100%').backgroundColor(UiTheme.page).padding({ bottom: UiTheme.bottomInset })
+    }.width('100%').height('100%').backgroundColor(UiTheme.page)
   }
 }

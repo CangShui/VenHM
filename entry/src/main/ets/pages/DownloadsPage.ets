@@ -3,16 +3,22 @@ import { AppInit } from '../foundation/AppInit';
 import { AppContext } from '../foundation/AppContext';
 import { DownloadProgress, DownloadQueue, DownloadTask } from '../features/DownloadQueue';
 import { Log } from '../foundation/Log';
-import { UiTheme, UiIcon, UiPageHeader } from '../components/UiKit';
+import { ReaderParams } from '../model/RouteParams';
+import { AsyncComicImage, EmptyView } from '../components/ComicWidgets';
+import { UiTheme, UiPageHeader } from '../components/UiKit';
 import { UiStyles } from '../components/UiModifiers';
+
+class DownloadRow {
+  task: DownloadTask = new DownloadTask();
+  progress: DownloadProgress = new DownloadProgress();
+}
 
 @Entry
 @Component
 struct DownloadsPage {
-  @State tasks: DownloadTask[] = [];
-  /** Progress snapshots taken together with tasks in refresh(); never recomputed inside build(). */
-  @State progresses: DownloadProgress[] = [];
-  @State version: number = 0;
+  @State ids: string[] = [];
+  @State rows: Record<string, DownloadRow> = {};
+  @State canResumeAll: boolean = false;
   @State error: string = '';
   private timer: number = -1;
   private disposed: boolean = false;
@@ -56,14 +62,36 @@ struct DownloadsPage {
   }
 
   private refresh(): void {
+    const rows: Record<string, DownloadRow> = {};
     const snapshot = DownloadQueue.tasks.slice();
-    this.tasks = snapshot;
-    this.progresses = snapshot.map((task: DownloadTask) => DownloadQueue.progress(task));
-    this.version++;
+    for (const task of snapshot) {
+      const row = new DownloadRow();
+      row.task = task;
+      row.progress = DownloadQueue.progress(task);
+      rows[task.id] = row;
+    }
+    this.rows = rows;
+    this.ids = snapshot.map((task: DownloadTask) => task.id);
+    this.canResumeAll = snapshot.some((task: DownloadTask) =>
+      !task.queued && (task.status === 'paused' || task.status === 'failed'));
   }
 
-  private progressAt(index: number): DownloadProgress {
-    return index < this.progresses.length ? this.progresses[index] : new DownloadProgress();
+  private statusLabel(task: DownloadTask): string {
+    if (task.queued) { return '排队中'; }
+    switch (task.status) {
+      case 'starting': return '准备下载';
+      case 'checking': return '正在检查';
+      case 'running': return '下载中';
+      case 'completed': return '已完成';
+      case 'cancelled': return '已取消';
+      case 'failed': return '下载失败';
+      default: return '已暂停';
+    }
+  }
+
+  private openDownload(task: DownloadTask): void {
+    const params: ReaderParams = { sourceKey: 'local', comicId: task.id, title: task.title, resume: true };
+    router.pushUrl({ url: 'pages/ReaderPage', params: params }).catch(() => { this.error = '无法打开本地漫画'; });
   }
 
   private chapterLabel(task: DownloadTask): string {
@@ -83,7 +111,7 @@ struct DownloadsPage {
   private startAll(): void {
     this.error = '';
     for (const task of DownloadQueue.tasks) {
-      if (task.status === 'paused' || task.status === 'failed') { this.start(task.id); }
+      if (!task.queued && (task.status === 'paused' || task.status === 'failed')) { this.start(task.id); }
     }
   }
 
@@ -111,75 +139,84 @@ struct DownloadsPage {
     if (!this.disposed) { this.refresh(); }
   }
 
-  private async restart(id: string): Promise<void> {
-    try { this.error = ''; await DownloadQueue.restart(id); }
-    catch (error) { if (!this.disposed) { this.error = String(error); } }
-    if (!this.disposed) { this.refresh(); }
+  private restart(id: string): void {
+    this.error = '';
+    DownloadQueue.restart(id).catch((error: Object) => { if (!this.disposed) { this.error = String(error); } });
+    this.refresh();
+  }
+
+  @Builder
+  downloadCard(id: string) {
+    Column({ space: 10 }) {
+      Row({ space: 14 }) {
+        if (this.rows[id].task.cover.length > 0) {
+          Column() {
+            AsyncComicImage({ url: this.rows[id].task.cover, sourceKey: this.rows[id].task.sourceKey,
+              comicId: this.rows[id].task.comicId, decodeMaxWidth: 240, decodeMaxHeight: 330 })
+          }.width(56).height(76).borderRadius(8).clip(true)
+        }
+        Column({ space: 7 }) {
+          Text(this.rows[id].task.title).fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(`${this.statusLabel(this.rows[id].task)} · ${this.rows[id].progress.indeterminate ? '约 ' : ''}${this.rows[id].progress.percent}%`)
+            .fontSize(13).fontColor(UiTheme.accent)
+          Text(`已保存 ${this.rows[id].progress.savedPages} 页 · ${this.chapterLabel(this.rows[id].task)}`)
+            .fontSize(13).fontColor(UiTheme.secondary)
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%')
+      Progress({ value: this.rows[id].progress.percent, total: 100, type: ProgressType.Linear })
+        .color(UiTheme.accent).backgroundColor(UiTheme.line).width('100%')
+        .accessibilityText(`下载进度 ${this.rows[id].progress.percent}%`)
+      if (this.rows[id].task.error.length > 0) {
+        Text(this.rows[id].task.error).fontColor(UiTheme.danger).fontSize(13).lineHeight(19)
+      }
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+        if (this.rows[id].task.status === 'completed') {
+          Button('阅读').attributeModifier(UiStyles.primary).margin({ right: 8, bottom: 6 })
+            .onClick(() => { this.openDownload(this.rows[id].task); })
+        } else if (this.rows[id].task.status !== 'cancelled') {
+          Button(this.rows[id].task.queued || ['running', 'starting', 'checking'].includes(this.rows[id].task.status) ? '暂停' : '继续下载')
+            .attributeModifier(UiStyles.primary).margin({ right: 8, bottom: 6 })
+            .onClick(() => {
+              if (this.rows[id].task.queued || ['running', 'starting', 'checking'].includes(this.rows[id].task.status)) {
+                DownloadQueue.pause(id); this.refresh();
+              } else { this.start(id); }
+            })
+        }
+        Button('更多').attributeModifier(UiStyles.quiet).margin({ bottom: 6 }).bindMenu(this.taskMenu(this.rows[id].task))
+      }.width('100%')
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(16).backgroundColor(UiTheme.surface)
+      .borderRadius(UiTheme.cardRadius)
+  }
+
+  private taskMenu(task: DownloadTask): MenuElement[] {
+    const items: MenuElement[] = [{ value: '重新下载', action: () => { this.confirmRestart(task); } },
+      { value: '删除下载', action: () => { this.confirmDelete(task); } }];
+    if (task.status === 'completed') { items.unshift({ value: '检查文件', action: () => { this.start(task.id); } }); }
+    return items;
   }
 
   build() {
-    Scroll() {
-      Column() {
-        UiPageHeader({ title: '下载任务', subtitle: '下载进度与队列管理', onBack: () => { router.back(); } })
-        Column({ space: 16 }) {
-        Column({ space: 12 }) {
-          Row({ space: 12 }) {
-            Stack() { UiIcon({ name: 'download', color: UiTheme.accent, iconSize: 23 }) }
-              .width(46).height(46).backgroundColor(UiTheme.accentSoft).borderRadius(15)
-            Text('下载说明').fontSize(17).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink)
-          }.width('100%')
-          Text(`可同时下载 ${DownloadQueue.MAX_CONCURRENT_TASKS} 个任务，每个任务同时抓取 ${DownloadQueue.PAGE_WORKERS} 页；超出的任务排队等待空位。` +
-            '手动开始后申请系统后台数据传输（持续通知），系统只接受一个后台租约，由其中一个任务持有，其余任务仅在前台下载。' +
-            '系统拒绝/挂起时显示原因并暂停；进程重启只恢复暂停任务，不自动联网。完成后在收藏 → 本地中阅读。')
-            .fontSize(12).lineHeight(20).fontColor(UiTheme.secondary).width('100%')
-        }.alignItems(HorizontalAlign.Start).padding(20).width('100%')
-          .backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius)
-        if (this.error.length > 0) { Text(this.error).fontColor(UiTheme.danger).fontSize(13).lineHeight(20).padding(16).width('100%').backgroundColor(UiTheme.dangerSoft).borderRadius(16) }
-        if (this.tasks.length === 0) { Text('尚无下载任务，请从漫画详情页加入').fontSize(14).fontColor(UiTheme.secondary).padding(24).width('100%').backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius) }
-        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-          Button('全部继续').attributeModifier(UiStyles.quiet).height(44).onClick(() => { this.startAll(); })
-        }.width('100%')
-        ForEach(this.tasks, (task: DownloadTask, index: number) => {
-          Column({ space: 12 }) {
-            Text(task.title).fontSize(18).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink).width('100%')
-            Progress({ value: this.progressAt(index).percent, total: 100, type: ProgressType.Linear })
-              .color(UiTheme.accent).backgroundColor(UiTheme.line).width('100%')
-            Text(`已保存 ${task.savedPages} 页 · ${this.chapterLabel(task)} · ${this.progressAt(index).percent}%`)
-              .fontSize(13).fontColor(UiTheme.ink).width('100%')
-            if (this.progressAt(index).indeterminate) {
-              Text('总页数未知：百分比按已完成章节 + 本章进度估算，不虚构总页数').fontSize(12).lineHeight(19).fontColor(UiTheme.secondary)
-            } else {
-              Text(`共 ${this.progressAt(index).totalPages} 页（已知 ${this.progressAt(index).knownChapters}/${this.progressAt(index).totalChapters} 章页数）`)
-                .fontSize(12).lineHeight(19).fontColor(UiTheme.secondary)
+    Column() {
+      UiPageHeader({ title: '下载任务', onBack: () => { router.back(); } })
+      if (this.error.length > 0) {
+        Text(this.error).fontColor(UiTheme.danger).fontSize(13).lineHeight(20).padding(16).width('100%')
+      }
+      if (this.ids.length === 0) {
+        EmptyView({ message: '还没有下载任务，可从漫画详情页开始下载' }).layoutWeight(1)
+      } else {
+        if (this.canResumeAll) {
+          Row() { Button('继续全部任务').attributeModifier(UiStyles.quiet).onClick(() => { this.startAll(); }) }
+            .width('100%').padding({ left: 20, right: 20, bottom: 8 }).justifyContent(FlexAlign.End)
+        }
+        List({ space: 12 }) {
+          ForEach(this.ids, (id: string) => {
+            ListItem() {
+              if (this.rows[id] !== undefined) { this.downloadCard(id) }
             }
-            Text(`${task.status}${task.queued ? ' · 排队中（等待并行空位）' : ''}`)
-              .fontSize(12).fontColor(UiTheme.accent).padding({ left: 10, right: 10, top: 6, bottom: 6 })
-              .backgroundColor(UiTheme.accentSoft).borderRadius(10)
-            Text(DownloadQueue.backgroundStatus(task.id)).fontSize(12).lineHeight(19).fontColor(UiTheme.secondary)
-            if (task.error.length > 0) { Text(task.error).fontColor(UiTheme.danger).fontSize(12).lineHeight(19) }
-            Flex({ wrap: FlexWrap.Wrap }) {
-              if (task.status === 'running' || task.status === 'checking' || task.status === 'starting' || task.queued) {
-                Button('暂停').attributeModifier(UiStyles.primary).margin({ right: 8, bottom: 8 }).onClick(() => { DownloadQueue.pause(task.id); this.refresh(); })
-              } else if (task.status !== 'completed' && task.status !== 'cancelled') {
-                Button('继续下载').attributeModifier(UiStyles.primary).margin({ right: 8, bottom: 8 }).onClick(() => { this.start(task.id); })
-              } else if (task.status === 'completed') {
-                Button('校验/修复下载').attributeModifier(UiStyles.quiet).height(44).margin({ right: 8, bottom: 8 }).onClick(() => { this.start(task.id); })
-              }
-              if (task.status !== 'completed' && task.status !== 'cancelled') {
-                Button('取消任务').attributeModifier(UiStyles.secondary).margin({ right: 8, bottom: 8 }).onClick(() => { DownloadQueue.cancel(task.id); this.refresh(); })
-              }
-            }.width('100%')
-            Divider().color(UiTheme.line)
-            Flex({ wrap: FlexWrap.Wrap }) {
-              Button('从头重启').attributeModifier(UiStyles.secondary).margin({ right: 8, bottom: 8 }).onClick(() => { this.confirmRestart(task); })
-              Button('删除任务和文件').attributeModifier(UiStyles.danger).margin({ right: 8, bottom: 8 }).onClick(() => { this.confirmDelete(task); })
-            }.width('100%')
-          }.alignItems(HorizontalAlign.Start).padding(20).width('100%')
-            .backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius)
-        }, (task: DownloadTask) => `${task.id}-${this.version}`)
-      }.width('100%').padding({ left: UiTheme.gutter, right: UiTheme.gutter, bottom: UiTheme.bottomInset })
-        .alignItems(HorizontalAlign.Start)
-      }.width('100%').alignItems(HorizontalAlign.Start)
-    }.width('100%').height('100%').scrollBar(BarState.Off).backgroundColor(UiTheme.page)
+          }, (id: string) => id)
+        }.layoutWeight(1).width('100%').padding({ left: 20, right: 20 }).contentEndOffset(24)
+      }
+    }.width('100%').height('100%').backgroundColor(UiTheme.page)
   }
 }

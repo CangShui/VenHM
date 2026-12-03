@@ -2,17 +2,24 @@ import { uiIconSize, uiIconTintMatrix } from './UiIconMetrics';
 
 /** Presentation-only visual tokens. Never import source/network/storage services here. */
 export class UiTheme {
-  static readonly page: string = '#F4F5F8';
-  static readonly surface: string = '#FFFFFF';
-  static readonly ink: string = '#171A21';
-  static readonly muted: string = '#8B919D';
-  static readonly secondary: string = '#646C7A';
-  static readonly line: string = '#EBEEF3';
-  static readonly accent: string = '#087FF5';
-  static readonly accentSoft: string = '#E8F2FF';
-  static readonly danger: string = '#D44E5A';
-  static readonly dangerSoft: string = '#FFF0F1';
-  static readonly success: string = '#05AA7B';
+  static readonly page: Resource = $r('app.color.ven_page');
+  static readonly surface: Resource = $r('app.color.ven_surface');
+  static readonly ink: Resource = $r('app.color.ven_ink');
+  static readonly muted: Resource = $r('app.color.ven_muted');
+  static readonly secondary: Resource = $r('app.color.ven_secondary');
+  static readonly line: Resource = $r('app.color.ven_line');
+  static readonly accent: Resource = $r('app.color.ven_accent');
+  static readonly accentSoft: Resource = $r('app.color.ven_accentsoft');
+  static readonly primary: Resource = $r('app.color.ven_primary');
+  static readonly danger: Resource = $r('app.color.ven_danger');
+  static readonly dangerSoft: Resource = $r('app.color.ven_dangersoft');
+  static readonly success: Resource = $r('app.color.ven_success');
+  static readonly control: Resource = $r('app.color.ven_control');
+  static readonly warm: Resource = $r('app.color.ven_warm');
+  static readonly warmInk: Resource = $r('app.color.ven_warmink');
+  static readonly green: Resource = $r('app.color.ven_green');
+  static readonly purple: Resource = $r('app.color.ven_purple');
+  static readonly purpleInk: Resource = $r('app.color.ven_purpleink');
   static readonly cardRadius: number = 24;
   static readonly controlRadius: number = 16;
   static readonly gutter: number = 20;
@@ -84,14 +91,26 @@ export function uiIconResource(name: string): Resource {
 @Component
 export struct UiIcon {
   @Prop name: string = 'book';
-  @Prop color: string = '#171A21';
+  @Prop color: ResourceColor = UiTheme.ink;
+  @StorageProp('venhmDark') dark: boolean = false;
   @Prop iconSize: number = 24;
+
+  private tintHex(): string {
+    const fallback = this.dark ? '#EFF2F8' : '#171A21';
+    if (typeof this.color === 'string') { return this.color; }
+    const manager = this.getUIContext().getHostContext()?.resourceManager;
+    try {
+      const value = typeof this.color === 'number' ? this.color : manager?.getColorSync(this.color.id);
+      return value === undefined ? fallback : `#${(value & 0xFFFFFF).toString(16).padStart(6, '0')}`;
+    } catch (error) { return fallback; }
+  }
+
   build() {
     // The glyph viewport is independent of the caller's 44/46vp touch target.
     Stack({ alignContent: Alignment.Center }) {
       Image(uiIconResource(this.name))
         .objectFit(ImageFit.Contain)
-        .colorFilter(new ColorFilter(uiIconTintMatrix(this.color)))
+        .colorFilter(new ColorFilter(uiIconTintMatrix(this.tintHex())))
         .width(uiIconSize(this.iconSize)).height(uiIconSize(this.iconSize))
         .constraintSize({
           minWidth: uiIconSize(this.iconSize), maxWidth: uiIconSize(this.iconSize),
@@ -114,18 +133,20 @@ export struct UiPageHeader {
   @Prop back: boolean = true;
   onBack: () => void = (): void => {};
   build() {
-    Column({ space: 12 }) {
+    Row({ space: 10 }) {
       if (this.back) {
         Button({ type: ButtonType.Circle }) { UiIcon({ name: 'back', iconSize: 21 }) }
           .width(44).height(44).backgroundColor(UiTheme.surface).accessibilityText('返回')
           .onClick(() => { this.onBack(); })
       }
-      Text(this.title).fontSize(30).fontWeight(FontWeight.Bold).fontColor(UiTheme.ink)
+      Column({ space: 3 }) {
+      Text(this.title).fontSize(21).fontWeight(FontWeight.Bold).fontColor(UiTheme.ink)
         .width('100%').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       if (this.subtitle.length > 0) {
         Text(this.subtitle).fontSize(13).fontColor(UiTheme.secondary).width('100%').lineHeight(20)
       }
-    }.alignItems(HorizontalAlign.Start).width('100%').padding({ left: 20, right: 20, top: 12, bottom: 20 })
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').padding({ left: 16, right: 20, top: 4, bottom: 10 })
   }
 }
 
@@ -134,8 +155,8 @@ export struct UiSettingsRow {
   @Prop title: string = '';
   @Prop subtitle: string = '';
   @Prop icon: string = 'settings';
-  @Prop tint: string = '#087FF5';
-  @Prop tone: string = '#E8F2FF';
+  @Prop tint: ResourceColor = UiTheme.accent;
+  @Prop tone: ResourceColor = UiTheme.accentSoft;
   @Prop value: string = '';
   @Prop divider: boolean = false;
   onTap: () => void = (): void => {};
@@ -152,7 +173,7 @@ export struct UiSettingsRow {
           }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         if (this.value.length > 0) { Text(this.value).fontSize(13).fontColor(UiTheme.muted).maxLines(1) }
-        UiIcon({ name: 'chevron', iconSize: 17, color: '#A6ACB6' })
+        UiIcon({ name: 'chevron', iconSize: 17, color: UiTheme.muted })
       }.width('100%').constraintSize({ minHeight: 82 }).padding({ left: 18, right: 18, top: 14, bottom: 14 })
       if (this.divider) { Divider().color(UiTheme.line).margin({ left: 80, right: 18 }) }
     }.width('100%').backgroundColor(UiTheme.surface).onClick(() => { this.onTap(); })

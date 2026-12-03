@@ -3,6 +3,78 @@
     {
       "name": "start_window_background",
       "value": "#FFFFFF"
+    },
+    {
+      "name": "ven_page",
+      "value": "#F4F5F8"
+    },
+    {
+      "name": "ven_surface",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "ven_ink",
+      "value": "#171A21"
+    },
+    {
+      "name": "ven_muted",
+      "value": "#606976"
+    },
+    {
+      "name": "ven_secondary",
+      "value": "#646C7A"
+    },
+    {
+      "name": "ven_line",
+      "value": "#EBEEF3"
+    },
+    {
+      "name": "ven_accent",
+      "value": "#0A59F7"
+    },
+    {
+      "name": "ven_accentsoft",
+      "value": "#E8F2FF"
+    },
+    {
+      "name": "ven_primary",
+      "value": "#0A59F7"
+    },
+    {
+      "name": "ven_danger",
+      "value": "#BA3345"
+    },
+    {
+      "name": "ven_dangersoft",
+      "value": "#FFF0F1"
+    },
+    {
+      "name": "ven_success",
+      "value": "#087452"
+    },
+    {
+      "name": "ven_control",
+      "value": "#EDF0F5"
+    },
+    {
+      "name": "ven_warm",
+      "value": "#FFF2E4"
+    },
+    {
+      "name": "ven_warmink",
+      "value": "#875000"
+    },
+    {
+      "name": "ven_green",
+      "value": "#E5F7F1"
+    },
+    {
+      "name": "ven_purple",
+      "value": "#F0EAFA"
+    },
+    {
+      "name": "ven_purpleink",
+      "value": "#7152A1"
     }
   ]
 }

@@ -1,3 +1,4 @@
+import { UiLayout } from '../components/UiLayout';
 import { UiTheme, UiIcon } from '../components/UiKit';
 import { UiStyles } from '../components/UiModifiers';
 import { router } from '@kit.ArkUI';
@@ -23,6 +24,7 @@ import { LocalLibrarySignal } from './LocalLibrarySignal';
  */
 @Component
 export struct HomeView {
+  @State private coverColumns: number = 3;
   @State history: History[] = [];
   @State favorites: FavoriteItem[] = [];
   @State localComics: Comic[] = [];
@@ -95,7 +97,6 @@ export struct HomeView {
   async reload(): Promise<void> {
     const request = ++this.reloadId;
     if (!this.appeared || !this.active) { return; }
-    this.loading = true;
     try {
       await AppInit.init();
       if (!this.appeared || !this.active || request !== this.reloadId) { return; }
@@ -187,7 +188,7 @@ export struct HomeView {
 
   @Builder
   comicGrid(items: Comic[], isLocal: boolean) {
-    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
       ForEach(items, (item: Comic) => {
         Column() {
           ComicCell({
@@ -200,9 +201,10 @@ export struct HomeView {
               this.openComic(isLocal ? 'local' : item.sourceKey, item.id, item.title, item.cover);
             }
           })
-        }.width('31%').margin({ bottom: 18 })
+        }.width(`${100 / this.coverColumns - 2}%`).margin({ right: '2%', bottom: 18 })
       }, (item: Comic) => `${isLocal ? 'local' : item.sourceKey}@${item.id}`)
     }.padding({ left: 20, right: 20 }).width('100%')
+      .onAreaChange((_old: Area, area: Area) => { this.coverColumns = UiLayout.coverColumns(Number(area.width)); })
   }
 
   @Builder

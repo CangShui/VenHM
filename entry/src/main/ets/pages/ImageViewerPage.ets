@@ -60,6 +60,12 @@ struct ImageViewerPage {
     this.offsetY = DetailsViewerTransform.offset(this.offsetY, this.heightValue, this.scaleValue);
   }
 
+  private finishSwipe(offsetX: number, offsetY: number): void {
+    if (this.scaleValue !== 1 || this.baseScale !== 1 || Math.abs(offsetX) < 48 ||
+      Math.abs(offsetX) <= Math.abs(offsetY) * 1.5) { return; }
+    this.move(offsetX < 0 ? 1 : -1);
+  }
+
   build() {
     Column() {
       Row({ space: 12 }) {
@@ -79,11 +85,14 @@ struct ImageViewerPage {
           .gesture(GestureGroup(GestureMode.Parallel,
             PinchGesture().onActionStart(() => { this.baseScale = this.scaleValue; })
               .onActionUpdate((event: GestureEvent) => { this.zoom(this.baseScale * event.scale); }),
-            PanGesture().onActionStart(() => { this.baseX = this.offsetX; this.baseY = this.offsetY; })
+            PanGesture().onActionStart(() => {
+              this.baseX = this.offsetX; this.baseY = this.offsetY; this.baseScale = this.scaleValue;
+            })
               .onActionUpdate((event: GestureEvent) => {
                 this.offsetX = DetailsViewerTransform.offset(this.baseX + event.offsetX, this.widthValue, this.scaleValue);
                 this.offsetY = DetailsViewerTransform.offset(this.baseY + event.offsetY, this.heightValue, this.scaleValue);
-              }),
+              })
+              .onActionEnd((event: GestureEvent) => { this.finishSwipe(event.offsetX, event.offsetY); }),
             TapGesture({ count: 2 }).onAction(() => { if (this.scaleValue > 1) { this.reset(); } else { this.zoom(2); } })
           ))
       } else { LoadingProgress().layoutWeight(1) }
@@ -92,7 +101,6 @@ struct ImageViewerPage {
         Button('复位').height(44).fontSize(14).fontColor('#F2F3F5').backgroundColor('#30343C').borderRadius(14).padding({ left: 18, right: 18 }).margin({ right: 8, bottom: 8 }).onClick(() => { this.reset(); })
         Button('下一张').height(44).fontSize(14).fontColor('#F2F3F5').backgroundColor('#30343C').borderRadius(14).padding({ left: 18, right: 18 }).margin({ bottom: 8 }).enabled(this.index + 1 < this.params.images.length).onClick(() => { this.move(1); })
       }.width('100%').padding({ left: 16, right: 16, top: 16, bottom: 4 }).backgroundColor('#20242B')
-      Text('双指缩放 · 放大后拖动 · 双击放大/复位').fontSize(12).fontColor('#A9B0BC').width('100%').textAlign(TextAlign.Center).padding({ left: 16, right: 16, bottom: 16 }).backgroundColor('#20242B')
     }.width('100%').height('100%').backgroundColor('#111111')
   }
 }

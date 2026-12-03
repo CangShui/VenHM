@@ -3,6 +3,8 @@
 // Production DownloadQueue runs in a vm against controlled SDK/filesystem fakes only:
 // no device, no hdc, no account, no real site, no user filesystem.
 const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const {stripTypeScriptTypes}=require('node:module');
 const {downloads,tick,deferred}=require('./download_test_harness');
 const bytes=()=>({ok:true,bytes:new ArrayBuffer(128)});
 const folderOf=task=>`/app/files/local_comics/${task.id}`;
@@ -380,7 +382,25 @@ async function waitFor(predicate,label){
     assert.equal(task.status,'completed');
   });
 
-  assert.equal(count,8,'all registered progress/concurrency cases must finish');
+  await test('download cards keep their identity, use localized states and open the completed local copy',async()=>{
+    const routes=[],tasks=[{id:'DL_1_2',title:'Fixture',status:'paused',queued:false}];
+    const fake={tasks,progress:task=>({percent:task.status==='completed'?100:0})};
+    const root=path.join(__dirname,'..');
+    const source=fs.readFileSync(path.join(root,'entry/src/main/ets/pages/DownloadsPage.ets'),'utf8')
+      .split('  @Builder')[0].replace(/^import.*;\r?\n/gm,'')
+      .replace(/@Entry\s*|@Component\s*|@State\s*/g,'').replace('struct DownloadsPage','class DownloadsPage');
+    const Page=vm.runInNewContext(stripTypeScriptTypes(`${source}\n}\nDownloadsPage`,{mode:'transform'}),
+      {DownloadQueue:fake,DownloadTask:class{},DownloadProgress:class{},router:{pushUrl:async route=>routes.push(route)}});
+    const page=new Page();page.refresh();assert.equal(page.canResumeAll,true);
+    assert.equal(page.statusLabel(tasks[0]),'已暂停');
+    tasks[0].queued=true;page.refresh();assert.equal(page.canResumeAll,false);assert.equal(page.statusLabel(tasks[0]),'排队中');
+    tasks[0].queued=false;tasks[0].status='completed';page.refresh();assert.equal(page.ids[0],'DL_1_2');
+    assert.equal(page.rows.DL_1_2.progress.percent,100);page.openDownload(tasks[0]);
+    assert.equal(routes[0].params.sourceKey,'local');assert.equal(routes[0].params.comicId,'DL_1_2');
+    fake.tasks=[];page.refresh();assert.equal(page.ids.length,0);assert.equal(page.canResumeAll,false);
+  });
+
+  assert.equal(count,9,'all registered progress/concurrency cases must finish');
   finished=true;
   console.log(`PASS ${count} download progress/concurrency cases (cap 3 tasks, 3 pages per task); no device, no real site, no hdc.`);
 })().catch(error=>{console.error(error);process.exitCode=1});

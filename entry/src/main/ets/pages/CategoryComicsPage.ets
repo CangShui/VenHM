@@ -1,3 +1,4 @@
+import { UiLayout } from '../components/UiLayout';
 import { router } from '@kit.ArkUI';
 import { Comic } from '../model/Comic';
 import { Res } from '../model/Res';
@@ -16,6 +17,7 @@ import { UiStyles } from '../components/UiModifiers';
 @Entry
 @Component
 struct CategoryComicsPage {
+  @State private coverColumns: number = 3;
   @State label: string = '';
   @State comics: Comic[] = [];
   @State loading: boolean = true;
@@ -205,8 +207,9 @@ struct CategoryComicsPage {
                 .attributeModifier(UiStyles.primary).enabled(!this.loading && !this.ended)
                 .onClick(() => { this.load(this.currentPage + 1); })
             }.width('100%').padding({ top: 10, bottom: 28 }).alignItems(HorizontalAlign.Center)
-          }.columnStart(0).columnEnd(2)
-        }.columnsTemplate('1fr 1fr 1fr').cachedCount(6).columnsGap(12).rowsGap(18).padding({ top: 12, bottom: 12 }).layoutWeight(1).width('100%')
+          }.columnStart(0).columnEnd(this.coverColumns - 1)
+        }.columnsTemplate(UiLayout.grid(this.coverColumns))
+          .onAreaChange((_old: Area, area: Area) => { this.coverColumns = UiLayout.coverColumns(Number(area.width)); }).cachedCount(6).columnsGap(12).rowsGap(18).padding({ top: 12, bottom: 12 }).layoutWeight(1).width('100%')
           .onReachEnd(() => { this.reachEnd(); })
 
       }

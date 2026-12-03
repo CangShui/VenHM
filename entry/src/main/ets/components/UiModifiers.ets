@@ -4,14 +4,14 @@ import { UiTheme } from './UiKit';
 class PrimaryButtonStyle implements AttributeModifier<ButtonAttribute> {
   applyNormalAttribute(instance: ButtonAttribute): void {
     instance.height(UiTheme.buttonHeight).fontSize(14).fontWeight(FontWeight.Medium)
-      .fontColor('#FFFFFF').backgroundColor(UiTheme.accent).borderRadius(15)
+      .fontColor('#FFFFFF').backgroundColor(UiTheme.primary).borderRadius(15)
       .padding({ left: 18, right: 18 }).constraintSize({ minWidth: 44 });
   }
 }
 class SecondaryButtonStyle implements AttributeModifier<ButtonAttribute> {
   applyNormalAttribute(instance: ButtonAttribute): void {
     instance.height(UiTheme.buttonHeight).fontSize(14).fontWeight(FontWeight.Medium)
-      .fontColor(UiTheme.ink).backgroundColor('#EDF0F5').borderRadius(15)
+      .fontColor(UiTheme.ink).backgroundColor(UiTheme.control).borderRadius(15)
       .padding({ left: 16, right: 16 }).constraintSize({ minWidth: 44 });
   }
 }

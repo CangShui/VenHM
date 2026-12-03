@@ -8,7 +8,7 @@ fs.mkdirSync(path.dirname(log),{recursive:true});fs.writeFileSync(log,'Productio
 const read=f=>fs.readFileSync(path.join(root,f),'utf8');
 const clean=s=>s.replace(/^import[\s\S]*?;\r?\n/gm,'').replace(/\bexport /g,'');
 const load=f=>clean(read(f));
-const page=(file,name,cut)=>{let s=load(file);s=s.slice(0,s.indexOf(cut))+'}';return s.replace(/@Entry\s*|@Component\s*|@State\s*/g,'').replace('struct '+name,'class '+name)};
+const page=(file,name,cut)=>{let s=load(file);s=s.slice(0,s.indexOf(cut))+'}';return s.replace(/@Entry\s*|@Component\s*|@State\s*|@Prop\s*|@Watch\('[^']+'\)\s*/g,'').replace('struct '+name,'class '+name)};
 const tick=()=>new Promise(r=>setImmediate(r));
 const deferred=()=>{let resolve,reject;const promise=new Promise((r,j)=>{resolve=r;reject=j});return{promise,resolve,reject}};
 const item=(id,key='')=>({id,sourceKey:key,title:id,cover:'',subtitle:''});
@@ -145,11 +145,11 @@ const inventory=[];
   for(const kind of ['search','explore','category']){let fail=true,f;f=fixture(kind,async()=>{if(fail)throw Error('fixture offline');return f.e.ok([item('recovered')],3)});
    await f.first();assert.ok(f.p.error);assert.equal(f.p.loading,false);assert.equal(f.rows().length,0);fail=false;await f.first();assert.equal(f.p.error,'');assert.equal(f.rows()[0].id,'recovered');}
  });
- await test('search filter change cancels old pending page before fresh search',async()=>{
+ await test('changing draft filters does not cancel the submitted search',async()=>{
   const gate=deferred();let f;f=fixture('search',()=>gate.promise);const old=f.first();await tick();f.p.changeFilter(0,'invalid');
-  // A real valid filter selection uses the production policy and cancels the session.
+  // A filter edit belongs to the next submitted search.
   f.p.filterGroups=[{label:'sort',type:'select',options:new Map([['new','New'],['old','Old']])}];f.p.filterValues=['old'];f.p.filterError='';f.p.changeFilter(0,'new');
-  gate.resolve(f.e.ok([item('old')],3));await old;assert.equal(f.rows().length,0);assert.equal(f.p.searched,false);assert.equal(f.p.filterValues[0],'new');
+  gate.resolve(f.e.ok([item('old')],3));await old;assert.equal(f.rows()[0].id,'old');assert.equal(f.p.searched,true);assert.equal(f.p.filterValues[0],'new');
  });
  await test('automatic callbacks after disposal or unavailable search source cannot request more',async()=>{
   for(const kind of ['search','explore','category']){const calls=[];let f;f=fixture(kind,async p=>{calls.push(p);return f.e.ok([item('p'+p)],3)});await f.first();f.p.aboutToDisappear();f.p.reachEnd();await tick();assert.deepEqual(calls,[1]);}

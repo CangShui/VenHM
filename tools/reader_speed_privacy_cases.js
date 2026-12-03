@@ -25,9 +25,10 @@ function env(initial={}){
 let count=0,finished=false;const results=[];async function test(name,fn){let guard;try{await Promise.race([Promise.resolve().then(fn),new Promise((_,reject)=>{guard=setTimeout(()=>reject(Error('WATCHDOG '+name)),5000)})]);count++;results.push({name,pass:true});console.log('PASS '+name)}finally{clearTimeout(guard)}}
 process.on('beforeExit',()=>{if(!finished){console.error('READER_SPEED_PRIVACY_INCOMPLETE '+count);process.exitCode=1}});
 (async()=>{
- await test('speed popup is a 0.1-to-10s draft slider with endpoints and a separate confirm',()=>{
+ await test('speed popup shows the relevant unit and keeps slider changes separate from confirmation',()=>{
   const popup=raw.slice(raw.indexOf('  speedMenuOverlay()'),raw.indexOf('  modeMenuOverlay()'));
-  assert.match(popup,/Slider\(\{ value: this\.speedDraft, min: 0\.1, max: 10, step: 0\.1 \}\)/);assert.match(popup,/Text\('0\.1s'\)/);assert.match(popup,/Text\('10s'\)/);
+  assert.match(popup,/min: this\.smoothAutoScroll\(\) \? 10 : 0\.1,[\s\S]*max: this\.smoothAutoScroll\(\) \? 1000 : 10/);
+  assert.match(popup,/'10 vp\/秒' : '0\.1 秒'/);assert.match(popup,/'1000 vp\/秒' : '10 秒'/);
   assert.match(popup,/selectAutoSpeed\(this\.speedDraft\)/);assert.doesNotMatch(popup,/ForEach\(\[2, 3, 5/);
   const moving=popup.slice(popup.indexOf('.onChange'),popup.indexOf('Row()',popup.indexOf('.onChange')));assert.doesNotMatch(moving,/setActive|selectAutoSpeed|setInterval/);
  });

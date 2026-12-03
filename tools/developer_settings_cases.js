@@ -18,11 +18,11 @@ function between(text, start, end) {
   return text.slice(a, b);
 }
 
-test('Settings exposes one developer-settings row under About and runtime', () => {
+test('Settings exposes diagnostics under About only in debug builds', () => {
   const settings = read('entry/src/main/ets/features/SettingsView.ets');
-  const about = between(settings, "this.groupHeader('关于与运行时')", "}.width('100%').backgroundColor(UiTheme.surface)");
+  const about = between(settings, "this.groupHeader('关于')", "}.width('100%').backgroundColor(UiTheme.surface)");
   assert.match(about, /title: '开发者设置'/);
-  assert.match(about, /subtitle: '调试、自检与验收工具'/);
+  assert.match(about, /if \(BuildProfile\.DEBUG\)[\s\S]*subtitle: '诊断与自检'/);
   assert.match(about, /pages\/UsabilityPage/);
 });
 

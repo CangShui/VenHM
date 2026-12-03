@@ -108,8 +108,8 @@ struct NetworkFavoritesPage {
         Column({ space: 16 }) {
         Column({ space: 14 }) {
           Row({ space: 12 }) {
-            Stack() { UiIcon({ name: 'cloud', color: '#8A68C7', iconSize: 23 }) }
-              .width(46).height(46).borderRadius(15).backgroundColor('#F0EAFA')
+            Stack() { UiIcon({ name: 'cloud', color: UiTheme.purpleInk, iconSize: 23 }) }
+              .width(46).height(46).borderRadius(15).backgroundColor(UiTheme.purple)
             Text('来源与收藏夹').fontSize(17).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink)
           }.width('100%')
           Button('刷新').attributeModifier(UiStyles.quiet).height(44).enabled(!this.loading).onClick(() => { this.refresh(); })

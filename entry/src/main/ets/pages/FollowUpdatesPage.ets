@@ -83,15 +83,15 @@ struct FollowUpdatesPage {
         Column({ space: 16 }) {
         Column({ space: 14 }) {
           Row({ space: 12 }) {
-            Stack() { UiIcon({ name: 'refresh', color: '#05AA7B', iconSize: 23 }) }
-              .width(46).height(46).borderRadius(15).backgroundColor('#E5F7F0')
+            Stack() { UiIcon({ name: 'refresh', color: UiTheme.success, iconSize: 23 }) }
+              .width(46).height(46).borderRadius(15).backgroundColor(UiTheme.green)
             Text('本地收藏与更新').fontSize(17).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink)
           }.width('100%')
           Button(this.checking ? '检查中…' : '检查更新').attributeModifier(UiStyles.quiet).height(44).enabled(!this.checking).onClick(() => { this.check(); })
           Text('仅点击时读取漫画详情，不修改远端收藏；无后台定时任务。变化由章节与有效更新日期判断。').fontSize(12).lineHeight(20).fontColor(UiTheme.secondary).width('100%')
         }.padding(20).width('100%').alignItems(HorizontalAlign.Start).backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius)
         if (this.status.length > 0) { Text(this.status).fontSize(13).lineHeight(20).fontColor(UiTheme.secondary).width('100%').padding(16).backgroundColor(UiTheme.surface).borderRadius(16) }
-        if (this.rows.length === 0) { Text('本地收藏为空。在漫画详情页点「收藏」加入后会自动检查更新。').fontSize(14).lineHeight(22).fontColor(UiTheme.secondary).padding(24).width('100%').backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius) }
+        if (this.rows.length === 0) { Text('书架还没有收藏。收藏漫画后，可在这里手动检查更新。').fontSize(14).lineHeight(22).fontColor(UiTheme.secondary).padding(24).width('100%').backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius) }
         ForEach(this.rows, (row: FollowUpdate) => {
           Column({ space: 12 }) {
             Text(row.title).fontSize(18).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink).width('100%').constraintSize({ minHeight: 44 }).onClick(() => { this.open(row); })

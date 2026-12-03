@@ -9,6 +9,7 @@ import { ImageRequestConfig } from '../source/ComicSource';
 import { ReaderImageLayout } from '../features/ReaderImageLayout';
 import { ReaderTapPolicy } from '../features/ReaderTapPolicy';
 import { ImageLoadQueue, ImageLoadTicket, logicalImageIdentity } from '../network/ImageLoadQueue';
+import { ReaderGifPlayer } from './ReaderGifPlayer';
 
 /** Resolved request for one image (url possibly rewritten by the source). */
 class ImageRequest {
@@ -57,6 +58,7 @@ export struct AsyncComicImage {
   @Prop @Watch('resetZoom') zoomReset: number = 0;
   /** Reader focus page: its queued image producer must not wait behind prefetch. */
   @Prop @Watch('priorityChanged') priority: boolean = false;
+  @Prop @Watch('syncGifPlayback') animatePage: boolean = false;
   onZoomChanged?: (zoomed: boolean) => void;
   onReadyChanged?: (ready: boolean) => void;
   /** The reader owns a separate window-wide single-tap dispatcher. */
@@ -91,8 +93,36 @@ export struct AsyncComicImage {
   private ownedTrace: string = '';
   private lastConfig?: ImageRequestConfig = undefined;
   private loadTicket?: ImageLoadTicket;
+  private gifPlayer?: ReaderGifPlayer;
+  private gifLease?: ImageLease;
+  private gifTrace: string = '';
+  @State private gifFrame: image.PixelMap | undefined = undefined;
+
+  private syncGifPlayback(): void {
+    const lease = this.ownedLease;
+    if (this.disposed || !this.animatePage || !this.priority || lease?.gif === undefined ||
+      !(lease.width > 0 && lease.height > 0)) {
+      this.stopGifPlayback();
+      return;
+    }
+    if (this.gifLease === lease) { return; }
+    const player = this.gifPlayer ?? new ReaderGifPlayer();
+    this.gifPlayer = player;
+    this.gifLease = lease;
+    player.start(lease.gif, lease.width, lease.height, this.gifTrace, (frame: image.PixelMap): void => {
+      if (this.gifLease === lease && this.ownedLease === lease) { this.gifFrame = frame; }
+    });
+  }
+
+  private stopGifPlayback(): void {
+    if (this.gifLease === undefined) { return; }
+    this.gifLease = undefined;
+    this.gifFrame = undefined;
+    this.gifPlayer?.stop();
+  }
 
   private releaseOwned(): void {
+    this.stopGifPlayback();
     if (this.loadTicket !== undefined) {
       ImageLoadQueue.cancel(this.loadTicket);
       this.loadTicket = undefined;
@@ -107,6 +137,7 @@ export struct AsyncComicImage {
   }
 
   private priorityChanged(): void {
+    this.syncGifPlayback();
     if (this.loadTicket !== undefined) { ImageLoadQueue.reprioritize(this.loadTicket, this.priority); }
     if (!this.priority || this.disposed || this.lastConfig === undefined) { return; }
     ImageLoader.promoteRequest(this.lastConfig, this.decodeMaxWidth, this.decodeMaxHeight);
@@ -259,6 +290,8 @@ export struct AsyncComicImage {
           }
           this.pixelMap = memoryHit.pixelMap;
           this.ownedLease = memoryHit;
+          this.gifTrace = ImageRequest.uniqueTrace();
+          this.syncGifPlayback();
           this.notifyReady(true);
           return;
         }
@@ -303,6 +336,8 @@ export struct AsyncComicImage {
       }
       this.pixelMap = value;
       this.ownedLease = lease;
+      this.gifTrace = trace;
+      this.syncGifPlayback();
       this.notifyReady(true);
     };
     const handleFailure = (): void => {
@@ -454,7 +489,7 @@ export struct AsyncComicImage {
           .scale({ x: this.scaleValue, y: this.scaleValue })
           .translate({ x: this.offsetX, y: this.offsetY })
         } else {
-          Image(this.pixelMap)
+          Image(this.gifFrame ?? this.pixelMap)
             .width('100%')
             .height('100%')
             .objectFit(this.objectFit)
@@ -467,25 +502,27 @@ export struct AsyncComicImage {
             Column({ space: 8 }) {
               Text('图片加载失败')
                 .fontSize(11)
-                .fontColor('#999999')
+                .fontColor(UiTheme.muted)
               Button('重试')
                 .fontSize(12)
                 .height(32)
                 .padding({ left: 16, right: 16 })
-                .backgroundColor('#E8EEF7')
-                .fontColor('#0A59F7')
+                .backgroundColor(UiTheme.control)
+                .fontColor(UiTheme.accent)
                 .onClick(() => { this.retryImage(); })
             }
           } else {
+            if (!this.thumbnail && this.zoomEnabled) {
             Stack({ alignContent: Alignment.Center }) {
               Progress({ value: Math.max(0, this.downloadPercent), total: 100, type: ProgressType.Ring })
                 .style({ strokeWidth: 4, status: this.downloadPercent < 0 ? ProgressStatus.LOADING : ProgressStatus.PROGRESSING })
-                .width('100%').height('100%').color(UiTheme.accent).backgroundColor('#DADFE6')
+                .width('100%').height('100%').color(UiTheme.accent).backgroundColor(UiTheme.line)
               if (this.downloadPercent >= 0) {
-                Text(`${this.downloadPercent}`).fontSize(12).fontWeight(FontWeight.Medium).fontColor('#333333')
+                Text(`${this.downloadPercent}`).fontSize(12).fontWeight(FontWeight.Medium).fontColor('#E8ECF3')
               }
             }.width(36).height(36)
-            Text(this.speedLabel()).margin({ top: 6 }).fontSize(12).fontColor('#555555')
+            Text(this.speedLabel()).margin({ top: 6 }).fontSize(12).fontColor('#C0C8D7')
+            }
           }
         }
         .justifyContent(FlexAlign.Center)
@@ -496,7 +533,7 @@ export struct AsyncComicImage {
     .width('100%')
     .height(this.naturalHeight ? undefined : '100%')
     .aspectRatio(this.naturalHeight ? this.presentationRatio() : undefined)
-    .backgroundColor('#F0F0F0')
+    .backgroundColor(this.zoomEnabled ? '#24272E' : UiTheme.line)
     .clip(true)
     .onAreaChange((oldArea: Area, area: Area) => {
       const width = Number(area.width);
@@ -536,7 +573,7 @@ export struct AsyncComicImage {
   @Builder
   splitPane(top: boolean) {
     Stack({ alignContent: Alignment.TopStart }) {
-      Image(this.pixelMap)
+      Image(this.gifFrame ?? this.pixelMap)
         .width('200%').height('100%')
         .objectFit(ImageFit.Fill)
         .position({ x: this.splitPosition(top), y: 0 })
@@ -594,7 +631,7 @@ export struct ComicCell {
           .width('100%')
       }
     }
-    .width('100%')
+    .width('100%').clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
     .onClick(() => {
       const handler = this.onTapCell;
       if (handler !== undefined) {
@@ -607,11 +644,12 @@ export struct ComicCell {
 @Component
 export struct LoadingView {
   @Prop message: string = '加载中…';
+  @Prop dark: boolean = false;
 
   build() {
     Column({ space: 12 }) {
       LoadingProgress().width(32).height(32).color(UiTheme.accent)
-      Text(this.message).fontSize(14).fontColor(UiTheme.secondary)
+      Text(this.message).fontSize(14).fontColor(this.dark ? '#D5DFEB' : UiTheme.secondary)
     }
     .width('100%')
     .height('100%')
@@ -626,8 +664,7 @@ export struct EmptyView {
   build() {
     Column({ space: 16 }) {
       Stack() { UiIcon({ name: 'folder', color: '#70AFE9', iconSize: 68 }) }
-        .width(128).height(128).backgroundColor('#EAF2FD').borderRadius(38)
-      Text('这里还没有内容').fontSize(19).fontWeight(FontWeight.Bold).fontColor(UiTheme.ink)
+        .width(128).height(128).backgroundColor(UiTheme.accentSoft).borderRadius(38)
       Text(this.message)
         .fontSize(13).lineHeight(22)
         .fontColor(UiTheme.secondary)
@@ -643,13 +680,14 @@ export struct EmptyView {
 @Component
 export struct ErrorView {
   @Prop message: string = '出错了';
+  @Prop dark: boolean = false;
   onRetry?: () => void;
 
   build() {
     Column({ space: 12 }) {
       Text(this.message)
         .fontSize(14)
-        .fontColor(UiTheme.secondary)
+        .fontColor(this.dark ? '#D5DFEB' : UiTheme.secondary)
         .textAlign(TextAlign.Center)
         .padding({ left: 24, right: 24 })
       Button('重试').attributeModifier(UiStyles.secondary)

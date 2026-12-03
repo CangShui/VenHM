@@ -1,3 +1,4 @@
+import { AppAppearance } from './AppAppearance';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { AppContext } from './AppContext';
 import { Settings } from './Settings';
@@ -68,6 +69,8 @@ export class AppInit {
     const start = Date.now();
     AppInit.ensureReaderBinding();
     await Settings.init();
+    try { AppAppearance.apply(AppAppearance.current()); }
+    catch (error) { Log.warn('AppInit', '未能应用保存的外观，保留系统外观'); }
     // The retired backup screen persisted only its endpoint; credentials were
     // session-only. Remove that one known key, preserving all reader settings.
     await Settings.remove('webdavEndpoint');

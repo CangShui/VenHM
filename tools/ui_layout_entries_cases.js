@@ -41,9 +41,8 @@ test('bookshelf drops the inline new/rename/delete/move toolbar rows',()=>{
   for(const label of ['新建收藏夹','重命名','删除夹','前移','后移']){
     assert.doesNotMatch(shelf,new RegExp(`Text\\('${label}'\\)`),label);
   }
-  // Multi-select was removed together with its toolbar: no button and no state.
-  assert.doesNotMatch(shelf,/多选/);
-  assert.doesNotMatch(shelf,/selectedKeys|multiSelect|selectionBar|actionBar/);
+  assert.match(shelf,/this\.selecting \? '结束选择' : '多选'/);
+  assert.match(shelf,/if \(this\.selecting\) \{[\s\S]*?Button\('移动'\)[\s\S]*?Button\('移出'\)/);
 });
 
 test('folder long press opens rename/move/delete menu with the default-folder guard',()=>{
@@ -96,7 +95,7 @@ test('explore/search/category keep count and load-more inside the scrolling grid
     assert.ok(gridStart>0&&gridEnd>gridStart,file);
     const grid=text.slice(gridStart,gridEnd);
     assert.match(grid,/'加载更多'|'已到末页'|'重试加载更多'/,file+' load-more button inside grid');
-    assert.match(grid,/columnStart\(0\)\.columnEnd\(2\)/,file+' full-width footer row');
+    assert.match(grid,/columnStart\(0\)\.columnEnd\(this\.coverColumns - 1\)/,file+' full-width footer row');
     // Nothing after the grid may still render the footer.
     const tail=text.slice(gridEnd);
     assert.doesNotMatch(tail,/'已加载 |'加载更多'/,file+' footer must not be pinned below the grid');
@@ -109,16 +108,15 @@ test('footer grid item keeps the horizontal page padding so it aligns with cards
     const gridStart=text.indexOf('Grid() {');
     const gridEnd=text.indexOf('.columnsTemplate',gridStart);
     const grid=text.slice(gridStart,gridEnd);
-    assert.match(grid,/padding\(\{ top: 10, bottom: 28 \}\)/,file);
+    assert.match(grid,/padding\(\{ top: 10, bottom: (?:28|UiTheme\.bottomInset) \}\)/,file);
     assert.match(grid,/alignItems\(HorizontalAlign\.Center\)/,file);
   }
 });
 
 test('retired footer containers do not reintroduce a permanent bottom block',()=>{
   const explore=read('entry/src/main/ets/features/ExploreView.ets');
-  // The page still reserves space for the floating navigation, but that is
-  // page padding, not a footer card pinned above it.
-  assert.match(explore,/padding\(\{ bottom: UiTheme\.bottomInset \}\)/);
+  assert.match(explore,/padding\(\{ top: 10, bottom: UiTheme\.bottomInset \}\)[\s\S]*?\.columnStart\(0\)\.columnEnd\(this\.coverColumns - 1\)/);
+  assert.doesNotMatch(explore,/\.padding\(\{ bottom: UiTheme\.bottomInset \}\)/);
   assert.doesNotMatch(explore,/'加载更多'\)\)\s*\n\s*\.attributeModifier\(UiStyles\.secondary\)\.margin\(\{ bottom: 16 \}\)/);
 });
 

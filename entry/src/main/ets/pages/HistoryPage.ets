@@ -431,7 +431,7 @@ struct HistoryPage {
           Text('多选')
             .fontSize(14)
             .fontColor(UiTheme.ink).height(44)
-            .padding({ left: 16, right: 16 }).backgroundColor('#EDF0F5').borderRadius(15).margin({ right: 8, bottom: 8 })
+            .padding({ left: 16, right: 16 }).backgroundColor(UiTheme.control).borderRadius(15).margin({ right: 8, bottom: 8 })
             .enabled(!this.busy() && this.items.length > 0)
             .onClick(() => { this.enterSelection(); })
         }.width('100%')
@@ -493,8 +493,8 @@ struct HistoryPage {
             epId: item.epId ?? ''
           })
         }
-        .width(72)
-        .height(104)
+        .width(58)
+        .height(82)
         .borderRadius(14)
         .clip(true)
         Column({ space: 7 }) {
@@ -527,29 +527,28 @@ struct HistoryPage {
         if (this.multiSelect) {
           this.toggleSelection(item);
         } else {
-          this.open(item, false);
+          this.open(item, true);
         }
       })
 
       if (!this.multiSelect) {
         Flex({ wrap: FlexWrap.Wrap }) {
-          Text(this.navigationKey === this.itemKey(item) ? '正在打开…' : '点封面或标题查看详情')
-            .fontSize(11)
-            .fontColor(UiTheme.muted)
-            .width('100%').margin({ bottom: 12 })
+          if (this.navigationKey === this.itemKey(item)) {
+            Text('正在打开…').fontSize(12).fontColor(UiTheme.muted)
+          }
+          Button('详情', { type: ButtonType.Normal })
+            .attributeModifier(UiStyles.quiet).margin({ right: 8 })
+            .onClick(() => { this.open(item, false); })
           Button('删除', { type: ButtonType.Normal })
-            .attributeModifier(UiStyles.danger).margin({ right: 8, bottom: 8 })
+            .attributeModifier(UiStyles.secondary)
             .onClick(() => { this.confirmDelete([item], false); })
-          Button('继续阅读', { type: ButtonType.Normal })
-            .attributeModifier(UiStyles.primary).margin({ right: 8, bottom: 8 })
-            .onClick(() => { this.open(item, true); })
         }
         .width('100%')
         .enabled(!this.busy())
       }
     }
     .width('100%').alignItems(HorizontalAlign.Start)
-    .padding(20)
+    .padding(14)
     .borderRadius(UiTheme.cardRadius)
     .backgroundColor(UiTheme.surface)
     .border({ width: this.multiSelect && this.isSelected(item) ? 1 : 0, color: UiTheme.accent })
@@ -579,7 +578,7 @@ struct HistoryPage {
         if (this.error.length > 0) {
           Row({ space: 8 }) {
             Text(`刷新失败，保留上次列表：${this.error}`)
-              .fontSize(12).fontColor('#B73529').layoutWeight(1).maxLines(3)
+              .fontSize(12).fontColor(UiTheme.danger).layoutWeight(1).maxLines(3)
             Button('重试').attributeModifier(UiStyles.secondary).enabled(!this.busy())
               .onClick(() => { this.refresh(); })
           }.width('100%').padding(12)
@@ -598,7 +597,7 @@ struct HistoryPage {
                 LoadingProgress().width(24).height(24)
                 Text('正在加载更多…').fontSize(12).fontColor(UiTheme.secondary)
               } else if (this.pagingError.length > 0) {
-                Text(`更多历史加载失败：${this.pagingError}`).fontSize(12).fontColor('#B73529').maxLines(3)
+                Text(`更多历史加载失败：${this.pagingError}`).fontSize(12).fontColor(UiTheme.danger).maxLines(3)
                 Button('重试加载更多').attributeModifier(UiStyles.secondary).enabled(!this.busy())
                   .onClick(() => { this.loadMore(); })
               } else if (this.hasMore) {

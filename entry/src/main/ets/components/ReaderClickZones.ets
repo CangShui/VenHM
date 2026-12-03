@@ -55,10 +55,10 @@ export class ReaderCanvasGesture {
   private lastX: number = 0;
   private lastY: number = 0;
 
-  begin(x: number, y: number, time: number, count: number): void {
+  begin(x: number, y: number, time: number, count: number, doubleTapEnabled: boolean = true): void {
     const valid = Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(time);
     const dx = x - this.lastX; const dy = y - this.lastY;
-    const doubleTap = time >= this.lastUp && time - this.lastUp <= ReaderCanvasGesture.delayMs &&
+    const doubleTap = doubleTapEnabled && time >= this.lastUp && time - this.lastUp <= ReaderCanvasGesture.delayMs &&
       dx * dx + dy * dy < 60 * 60;
     this.down = valid;
     this.rejected = !valid || count !== 1 || doubleTap;

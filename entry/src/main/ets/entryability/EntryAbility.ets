@@ -1,4 +1,4 @@
-import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { router } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
@@ -8,52 +8,46 @@ import { DownloadQueue } from '../features/DownloadQueue';
 import { ImageLoader } from '../network/ImageLoader';
 
 const DOMAIN = 0x0000;
-/** Same canvas colour as UiTheme.page; drawn behind the transparent system bars. */
-const WINDOW_BACKGROUND = '#F4F5F8';
-const BAR_CONTENT_COLOR = '#171A21';
-
 export default class EntryAbility extends UIAbility {
+  private mainWindow?: window.Window;
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
-    try {
-      // The UI ships light-only colours. Following the system dark theme made
-      // system-styled popups (Select menus, dialogs) render light text on our
-      // light surfaces, which is unreadable, so pin the app to light mode.
-      this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT);
-    } catch (err) {
-      hilog.error(DOMAIN, 'VenHM', 'Failed to set colorMode. Cause: %{public}s', JSON.stringify(err));
-    }
     AppContext.init(this.context);
     Log.info('EntryAbility', 'onCreate');
   }
 
-  /**
-   * Draw the app behind the status/navigation bars so no contrasting strip is
-   * left above or below the content, while keeping the bars visible (dark icons
-   * on the app canvas). The reader additionally hides both bars while open.
-   */
-  private applyImmersiveLayout(windowStage: window.WindowStage): void {
+  /** Let ArkUI inset ordinary pages; the reader takes ownership of fullscreen separately. */
+  private applyWindowLayout(windowStage: window.WindowStage): void {
     try {
       const main = windowStage.getMainWindowSync();
-      main.setWindowLayoutFullScreen(true).catch((error: Object) => {
-        Log.warn('EntryAbility', `layout fullscreen unavailable: ${error}`);
+      main.setWindowLayoutFullScreen(false).catch((error: Object) => {
+        Log.warn('EntryAbility', `inset layout unavailable: ${error}`);
       });
-      main.setWindowBackgroundColor(WINDOW_BACKGROUND);
-      main.setWindowSystemBarProperties({
-        statusBarColor: '#00000000',
-        navigationBarColor: '#00000000',
-        statusBarContentColor: BAR_CONTENT_COLOR,
-        navigationBarContentColor: BAR_CONTENT_COLOR
-      }).catch((error: Object) => {
-        Log.warn('EntryAbility', `system bar styling unavailable: ${error}`);
-      });
+      this.mainWindow = main;
+      this.onConfigurationUpdate(this.context.config);
     } catch (error) {
       // A platform that refuses this still gets a fully usable inset window.
       Log.warn('EntryAbility', `immersive layout unavailable: ${error}`);
     }
   }
 
+  onConfigurationUpdate(config: Configuration): void {
+    const dark = config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    AppStorage.setOrCreate('venhmDark', dark);
+    const canvas = dark ? '#14161B' : '#F4F5F8';
+    const text = dark ? '#EFF2F8' : '#171A21';
+    const main = this.mainWindow;
+    if (main === undefined) { return; }
+    try {
+      main.setWindowBackgroundColor(canvas);
+      main.setWindowSystemBarProperties({
+        statusBarColor: canvas, navigationBarColor: canvas, statusBarContentColor: text, navigationBarContentColor: text
+      }).catch((): void => { Log.warn('EntryAbility', '无法调整系统栏颜色'); });
+    } catch (error) { Log.warn('EntryAbility', '无法调整窗口背景颜色'); }
+  }
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
-    this.applyImmersiveLayout(windowStage);
+    this.applyWindowLayout(windowStage);
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {
         hilog.error(DOMAIN, 'VenHM', 'Failed to load the content. Cause: %{public}s', JSON.stringify(err));
@@ -64,6 +58,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
+    this.mainWindow = undefined;
     Log.info('EntryAbility', 'onWindowStageDestroy');
   }
 

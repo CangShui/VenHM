@@ -78,12 +78,12 @@ export struct CollectionActionsPanel {
   build() {
     Column({ space: 14 }) {
       Row({ space: 12 }) {
-        Stack() { UiIcon({ name: 'bookmark', color: '#8A68C7', iconSize: 22 }) }
-          .width(44).height(44).borderRadius(15).backgroundColor('#F0EAFA')
+        Stack() { UiIcon({ name: 'bookmark', color: UiTheme.purpleInk, iconSize: 22 }) }
+          .width(44).height(44).borderRadius(15).backgroundColor(UiTheme.purple)
         Text('收藏').fontSize(17).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink)
       }.width('100%')
       Row({ space: 10 }) {
-        Button(this.localFavoriteLabel).attributeModifier(UiStyles.primary)
+        Button(this.localFavoriteLabel).attributeModifier(UiStyles.secondary)
           .height(44).layoutWeight(1).enabled(!this.busy)
           .onClick(() => { this.onLocalFavorite?.(); })
         Button('网络收藏').attributeModifier(UiStyles.secondary)
@@ -99,7 +99,7 @@ export struct CollectionActionsPanel {
             .selected(this.folders.indexOf(this.folderId))
             .fontColor(UiTheme.ink).selectedOptionFontColor(UiTheme.accent).optionFontColor(UiTheme.ink).optionBgColor(UiTheme.surface).selectedOptionBgColor(UiTheme.accentSoft).menuBackgroundColor(UiTheme.surface).onSelect((index: number) => { this.folderId = this.folders[index]; })
             .enabled(!this.busy).height(44).font({ size: 14 }).fontColor(UiTheme.ink)
-          Text(this.favorited.includes(this.folderId) ? '源报告：此漫画已在所选收藏夹' : '所选收藏夹未报告已收藏（以刷新远端为准）')
+          Text(this.favorited.includes(this.folderId) ? '已加入此收藏夹' : '未加入此收藏夹')
             .fontSize(12).lineHeight(20).fontColor(UiTheme.secondary).width('100%')
         }
         Flex({ wrap: FlexWrap.Wrap }) {

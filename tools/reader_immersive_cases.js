@@ -198,6 +198,11 @@ const Z=c.Zones;
   const point={id,type,windowX:x,windowY:y};
   return {type,timestamp:now,touches:[point,...others],changedTouches:[point]};
  };
+ await test('turn taps are immediate and can repeat when double-tap zoom is disabled',()=>{
+  const p=page();p.options.enableDoubleTapToZoom=false;p.readyImages=new Set([0,1,2]);
+  p.onReaderSurfaceTouch(touch(0,340));p.onReaderSurfaceTouch(touch(2,340));assert.equal(p.currentPage,1);
+  p.onReaderSurfaceTouch(touch(0,340));p.onReaderSurfaceTouch(touch(2,340));assert.equal(p.currentPage,2);
+ });
  await test('zone editor blocks the reader on a backdrop, not on the parent of its interactive controls',()=>{
   const src=read('entry/src/main/ets/components/ReaderZoneEditor.ets');
   const block=src.match(/\.hitTestBehavior\(HitTestMode\.Block\)/g);
@@ -205,9 +210,9 @@ const Z=c.Zones;
   assert.match(src,/Stack\(\{ alignContent: Alignment.TopStart \}\) \{\s*(?:\/\/[^\n]*\n\s*)?Column\(\)\.width\('100%'\)\.height\('100%'\)\.hitTestBehavior\(HitTestMode\.Block\)[\s\S]*?this\.handle\(n\)[\s\S]*?Button\('完成'\)/);
   assert.match(src.slice(src.indexOf('  cell('),src.indexOf('  handle(')),/HitTestMode\.None/);
  });
- await test('side hold edits without turning; saved boundaries govern taps and survive reload',async()=>{
-  const p=page();p.onReaderSurfaceTouch(touch(0,25));await p.holdZone({fingerList:[{}]});
-  assert.equal(p.zoneEditor,true);p.onReaderSurfaceTouch(touch(2,25));tick(500);assert.equal(p.currentPage,0);
+ await test('editing from the toolbar does not turn the page; saved boundaries govern taps and survive reload',async()=>{
+  const p=page();p.toolbarVisible=true;p.openZoneEditor();
+  assert.equal(p.zoneEditor,true);assert.equal(p.toolbarVisible,false);assert.equal(p.currentPage,0);
   const edges=Z.drag(Z.defaults(),0,0.15);
   let persisted;c.Settings={setString:async(k,v)=>{assert.equal(k,'readerTapZoneEdges');persisted=v}};
   await p.saveZones(edges);assert.equal(p.zoneEditor,false);tick(500);
@@ -219,12 +224,12 @@ const Z=c.Zones;
    assert.deepEqual(Array.from(Z.restore(limits.join(','))),Array.from(limits));
   }
  });
- await test('center hold saves the touched image, not the first visible page; no tap on release',async()=>{
+ await test('holding an image, including in the previous-page zone, saves the touched page without opening controls',async()=>{
   const p=page('waterfallTopToBottom');p.touchedPage=1;
   const retained={};p.imageDownTime=now;p.touchedLease={retain:()=>retained};
   const saved=[];c.ReaderAlbum={save:async(lease,number,active)=>{saved.push([lease,number,active()]);return true}};
-  p.onReaderSurfaceTouch(touch(0));await p.holdZone({fingerList:[{}]});
-  p.onReaderSurfaceTouch(touch(2));tick(500);
+  p.onReaderSurfaceTouch(touch(0,25));await p.holdZone({fingerList:[{}]});
+  p.onReaderSurfaceTouch(touch(2,25));tick(500);
   assert.deepEqual(saved,[[retained,2,true]]);assert.equal(p.toolbarVisible,false);assert.equal(p.albumBusy,false);
   p.onReaderSurfaceTouch(touch(0));p.onReaderSurfaceTouch(touch(1,260));await p.holdZone({fingerList:[{}]});
   assert.equal(saved.length,1);assert.equal(p.zoneEditor,false);
@@ -351,7 +356,7 @@ const Z=c.Zones;
   const p=page();p.revealReaderMenu();tick(20000);assert.equal(p.toolbarVisible,true);assert.equal(p.autoReading,false);
   p.dismissReaderMenu();await p.autoStep();assert.equal(p.autoReading,false);assert.deepEqual(calls,[]);
  });
- assert.equal(count,50);finished=true;
+ assert.equal(count,51);finished=true;
  fs.writeFileSync(path.join(folder,'reader-cases.json'),JSON.stringify({cases:count,results,scope:'real production ReaderPage/ReaderClickZones methods with UI fakes; no phone'},null,2));
  console.log(`PASS ${count} reader menu/paging/gesture/identity contracts; no device/install`);
 })().catch(error=>{console.error(error);process.exitCode=1});

@@ -10,13 +10,14 @@ const raw=fs.readFileSync(path.join(root,'entry/src/main/ets/components/ComicWid
 const source=(raw.slice(0,raw.indexOf('  build() {'))+'}').replace(/^import .*;\r?\n/gm,'').replace(/\bexport /g,'')
   .replace(/@(?:Entry|Component|State|Prop)\s*|@Watch\('[^']+'\)\s*/g,'').replace('struct AsyncComicImage','class AsyncComicImage');
 function environment(){
-  const requests=[],rejections=[],warnings=[],cancels=[],configs=[],resolved=[],memory=new Map(),disk=new Map();
+  const requests=[],rejections=[],warnings=[],cancels=[],configs=[],resolved=[],starts=[],stops=[],memory=new Map(),disk=new Map();
   const ctx=vm.createContext({
     ImageFit:{Cover:1},ImageRequestConfig:class{url='';method='GET';headers=new Map();modifyImage=''},
+    ReaderGifPlayer:class{start(_data,_width,_height,_trace,display){starts.push(display)}stop(){stops.push(1)}},
     SourceManager:{find:key=>({key})},ImageRequests:{resolve:async(source,url,thumbnail,comicId,epId)=>{
       resolved.push({source:source.key,url,thumbnail,comicId,epId});return {url,method:'GET'};
     }},
-    ImageLoader:{cancelOwned:trace=>cancels.push(trace),
+    ImageLoader:{cancelOwned:trace=>cancels.push(trace),promoteRequest:()=>{},
       acquireMemoryLogical:id=>memory.get(id),
       hasDiskLogical:id=>disk.has(id),
       acquireDiskLogical:async id=>disk.get(id),
@@ -31,7 +32,7 @@ function environment(){
     .replace(/^import .*;\r?\n/gm,'').replace(/\bexport /g,'');
   vm.runInContext(stripTypeScriptTypes(queue+'\n'+geometry+'\n'+source,{mode:'transform'})+'\nglobalThis.Component=AsyncComicImage;globalThis.Q=ImageLoadQueue;globalThis.logicalId=logicalImageIdentity;',ctx);
   const p=new ctx.Component();p.url='u';p.sourceKey='fixture';
-  return {ctx,p,requests,rejections,warnings,cancels,configs,resolved,memory,disk};
+  return {ctx,p,requests,rejections,warnings,cancels,configs,resolved,starts,stops,memory,disk};
 }
 /** Distinct leases over one decoded map, mirroring one lease per consumer. */
 function pixel(){
@@ -45,6 +46,19 @@ async function test(name,fn){await fn();count++;fs.appendFileSync(log,`[响应�
 async function loaded(){const e=environment(),a=pixel();e.p.aboutToAppear();await tick();e.requests[0](a.lease);await tick();return {e,a}}
 function change(e,url='v'){e.p.url=url;e.p.reloadImage()}
 (async()=>{
+  await test('GIF only starts for visible foreground reader pages and stops when a leased image is replaced',async()=>{
+    const e=environment(),a=pixel();Object.assign(a.lease,{gif:{bytes:new ArrayBuffer(8)},width:40,height:60});
+    e.p.aboutToAppear();await tick();e.requests[0](a.lease);await tick();
+    assert.equal(e.starts.length,0,'a shared thumbnail stays static');
+    e.p.animatePage=true;e.p.syncGifPlayback();assert.equal(e.starts.length,0,'the reader cache is not playing');
+    e.p.priority=true;e.p.priorityChanged();e.p.syncGifPlayback();assert.equal(e.starts.length,1);
+    const frame={};e.starts[0](frame);assert.equal(e.p.gifFrame,frame);
+    e.p.animatePage=false;e.p.syncGifPlayback();assert.equal(e.stops.length,1);
+    assert.equal(e.p.gifFrame,undefined);assert.equal(e.p.pixelMap,a.map);
+    e.starts[0](frame);assert.equal(e.p.gifFrame,undefined,'late frame is discarded');
+    e.p.animatePage=true;e.p.syncGifPlayback();change(e);await tick();
+    assert.equal(e.starts.length,2);assert.equal(e.stops.length,2);assert.equal(a.count(),1);
+  });
   await test('recycled page resets transfer progress and ignores late percentages from its old image',async()=>{
     const e=environment();e.p.aboutToAppear();await tick();e.configs[0].progress(47,1536);
     assert.deepEqual([e.p.downloadPercent,e.p.speedLabel()],[47,'1.5 KB/s']);change(e);await tick();

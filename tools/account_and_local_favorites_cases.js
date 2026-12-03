@@ -206,7 +206,7 @@ process.on('exit',()=>{ if(!finishedLocal && count!==EXPECTED){ /* beforeExit al
     assert.match(details,/onLocalFavorite: \(\) => \{ this\.showFolderPanel = !this\.showFolderPanel; \}/);
     assert.match(details,/localFavoriteLabel: this\.isFavorite \? '已加入本地收藏' : '本地收藏'/);
     const settings=read('entry/src/main/ets/features/SettingsView.ets');
-    assert.match(settings,/title: '本地收藏'/);
+    assert.match(settings,/title: '更新检查'/);
     const page=read('entry/src/main/ets/pages/FollowUpdatesPage.ets');
     assert.match(page,/title: '本地收藏'/);
     assert.doesNotMatch(page,/手动追更|取消追更/);

@@ -1,6 +1,7 @@
 import { Settings } from '../foundation/Settings';
 import { promptAction } from '@kit.ArkUI';
 import { SourceManager } from '../source/SourceManager';
+import { ComicSource } from '../source/ComicSource';
 import { Log } from '../foundation/Log';
 
 /** One stable source identity for discovery tabs, independent of capabilities/order. */
@@ -14,12 +15,15 @@ export class SelectedSource {
   /** Call after AppInit. Preserve even a removed source, rather than silently switch. */
   static initialize(): string {
     if (!SelectedSource.initialized) {
-      SelectedSource.key = Settings.getString('selectedSourceKey', '');
+      const stored = Settings.getString('selectedSourceKey', '');
+      SelectedSource.key = stored === 'local' ? '' : stored;
       SelectedSource.initialized = true;
     }
     if (SelectedSource.key.length === 0) {
-      const sources = SourceManager.all();
-      if (sources.length > 0) { SelectedSource.select(sources[0].key); }
+      const sources = SourceManager.all().filter((source: ComicSource) => source.key !== 'local');
+      SelectedSource.key = (sources.find((source: ComicSource) => source.explorePages?.length > 0) ??
+        sources.find((source: ComicSource) => source.categoryData !== undefined || source.loadCategoryData !== undefined) ??
+        sources[0])?.key ?? '';
     }
     return SelectedSource.key;
   }

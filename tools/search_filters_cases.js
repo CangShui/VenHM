@@ -30,7 +30,7 @@ function env(){
  c.JsEngine={callJson:async(code,name,trace)=>{calls.push({name,trace});return await vm.runInContext(code,c)}};
  return{c,calls,audits,sources:v=>{sources=v},view:()=>new c.View()};
 }
-let count=0,finished=false;const EXPECTED=25;
+let count=0,finished=false;const EXPECTED=27;
 async function test(name,body){let timer;try{await Promise.race([Promise.resolve().then(body),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('WATCHDOG '+name)),3000)})]);count++;fs.appendFileSync(log,'PASS '+name+'\n')}finally{clearTimeout(timer)}}
 process.on('beforeExit',()=>{if(!finished){console.error('SEARCH_FILTERS_INCOMPLETE count='+count);process.exitCode=1}});
 const plain=v=>JSON.parse(JSON.stringify(v));
@@ -101,6 +101,24 @@ async function options(e){
   const e=env();let fail=true,requests=0;const source={key:'fixture',name:'Fixture',search:{optionsLoader:async()=>fail?e.c.Result.fail('private'):new e.c.Result([]),loadPage:async()=>{requests++;return new e.c.Result([item('ok')],undefined,1)}}};
   e.sources([source]);const p=e.view();p.loadSources();await tick();await p.doSearch();assert.equal(requests,0);assert.ok(p.filterError.length>0);fail=false;await p.reloadFilters();await p.doSearch();assert.equal(requests,1);assert.equal(p.results[0].id,'ok');
  });
+ await test('a search history term submits immediately; editing draft filters keeps the last results',async()=>{
+  const e=env(),g=await options(e),queries=[];
+  e.sources([{key:'a',name:'A',search:{searchOptions:g,loadPage:async(k,p,o)=>{
+   queries.push([k,p,[...o]]);return new e.c.Result([item(k)],undefined,1);
+  }}}]);
+  const p=e.view();p.loadSources();await tick();p.searchAgain('history term');await tick();
+  assert.equal(p.keyword,'history term');assert.equal(p.results[0].id,'history term');
+  p.keyword='next term';p.changeFilter(1,'popular');await p.reloadFilters();
+  assert.equal(p.results[0].id,'history term');assert.equal(queries.length,1);
+  await p.doSearch();assert.equal(p.results[0].id,'next term');
+ });
+ await test('legacy local selection yields to an installed source with exploration, but explicit online choice wins',()=>{
+  const e=env();e.c.Settings.getString=()=> 'local';
+  e.sources([{key:'local',explorePages:[]}]);assert.equal(e.c.Shared.initialize(),'');
+  e.sources([{key:'local',explorePages:[]},{key:'search',explorePages:[]},{key:'explore',explorePages:[{}]}]);
+  assert.equal(e.c.Shared.initialize(),'explore');
+  e.c.Shared.select('search');assert.equal(e.c.Shared.initialize(),'search');
+ });
  await test('disposed view drops option load and stale initialization without updating another page',async()=>{
   const e=env(),gate=deferred();e.sources([{key:'fixture',name:'Fixture',search:{optionsLoader:()=>gate.promise,loadPage:async()=>new e.c.Result([])}}]);
   const p=e.view();p.loadSources();p.aboutToDisappear();gate.resolve(new e.c.Result([]));await tick();assert.equal(p.filtersSourceKey,'');assert.equal(p.filterLoading,false);
@@ -121,7 +139,7 @@ async function options(e){
  await test('search explore and category production views all follow one key in every direction',async()=>{
   const e=env();const make=(key)=>{const s=new e.c.Sources(key,key);s.search={searchOptions:[],loadPage:async()=>new e.c.Result([item(key,key)],undefined,1)};s.explorePages=[{title:key,type:0,loadPage:async()=>new e.c.Result([item(key,key)],undefined,1)}];s.categoryData={parts:[{title:'Part',items:[{label:'Tag'}]}]};return s};
   e.sources([make('a'),make('b')]);
-  const load=(file,name,cut)=>{const code=(read(file).split(cut)[0]+'}').replace(/@Component\s*|@State\s*/g,'').replace('struct '+name,'class '+name);vm.runInContext(stripTypeScriptTypes(code,{mode:'transform'})+'\nglobalThis.'+name+'Export='+name+';',e.c);return e.c[name+'Export']};
+  const load=(file,name,cut)=>{const code=(read(file).split(cut)[0]+'}').replace(/@Component\s*|@State\s*|@Prop\s*|@Watch\('[^']+'\)\s*/g,'').replace('struct '+name,'class '+name);vm.runInContext(stripTypeScriptTypes(code,{mode:'transform'})+'\nglobalThis.'+name+'Export='+name+';',e.c);return e.c[name+'Export']};
   const Explore=load('entry/src/main/ets/features/ExploreView.ets','ExploreView','  @Builder'),Category=load('entry/src/main/ets/features/CategoryView.ets','CategoryView','  build() {');const p=e.view(),x=new Explore(),c=new Category();p.aboutToAppear();x.aboutToAppear();c.aboutToAppear();await tick();await tick();
   p.selectSource(2);await tick();assert.deepEqual([p.selectedSourceKey,x.selectedSourceKey,c.selectedSourceKey],['b','b','b']);e.c.Shared.select('a');await tick();assert.deepEqual([p.selectedSourceKey,x.selectedSourceKey,c.selectedSourceKey],['a','a','a']);
   p.aboutToDisappear();x.aboutToDisappear();c.aboutToDisappear();

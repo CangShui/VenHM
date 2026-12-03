@@ -16,7 +16,7 @@ const defer=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;
 const comment=(id='c')=>Object.assign(new Comment(),{id,userName:'Fixture',content:'text',score:5,isLiked:false,voteStatus:0,replyCount:0});
 const params=(extra={})=>({sourceKey:'a',comicId:'book',title:'Title',...extra});
 function source(data){return {key:'a',detailsMedia:data,loadComicComments:data.loadComments,loadChapterComments:data.loadChapterComments}}
-function page(file,name,scope={}){let code=clean('entry/src/main/ets/'+file+'.ets');code=code.slice(0,code.indexOf('  build() {'))+'}';code=code.replace(/@Entry\s*|@Component\s*|@State\s*/g,'').replace('struct '+name,'class '+name);const context=vm.createContext({Error,...ctx.T,...scope});vm.runInContext(stripTypeScriptTypes(code,{mode:'transform'})+`\nglobalThis.P=${name};`,context);return new context.P()}
+function page(file,name,scope={}){let code=clean('entry/src/main/ets/'+file+'.ets');code=code.split(/  @Builder|  build\(\) \{/)[0]+'}';code=code.replace(/@Entry\s*|@Component\s*|@State\s*/g,'').replace('struct '+name,'class '+name);const context=vm.createContext({Error,...ctx.T,...scope});vm.runInContext(stripTypeScriptTypes(code,{mode:'transform'})+`\nglobalThis.P=${name};`,context);return new context.P()}
 let count=0;async function test(name,run){await run();count++;fs.appendFileSync(log,'PASS '+name+'\n')}
 (async()=>{
  await test('capability factory does not invent methods and exact quoted source/optional null arguments',async()=>{
@@ -80,6 +80,24 @@ let count=0;async function test(name,run){await run();count++;fs.appendFileSync(
  });
  await test('comments production page routes replies on original source and clears draft only confirmed send',async()=>{
   const routes=[],p=page('pages/CommentsPage','CommentsPage',{AppInit:{init:async()=>{}},SourceManager:{find:()=>source({loadComments:async()=>Res.ok([comment()],1),sendComment:async()=>Res.ok(true)})},router:{pushUrl:async r=>routes.push(r)},promptAction:{showToast:()=>{}}});p.params=params({subId:'s'});await p.initialize();assert.equal(p.comments.length,1);p.openReplies(p.comments[0]);assert.equal(routes[0].params.sourceKey,'a');assert.equal(routes[0].params.replyTo,'c');assert.equal(routes[0].params.subId,'s');p.draft='draft';await p.send();assert.equal(p.draft,'');p.onPageHide();assert.equal(p.loading,false);
+ });
+ await test('a failed details refresh retains cached content, and reading or downloading does not redirect to the task list',async()=>{
+  const routes=[],started=[];
+  const cached={title:'Cached title',cover:'cover',thumbnails:[]};
+  const fixture={key:'a',loadCachedComicInfo:async()=>cached,loadComicInfo:async()=>Res.fail('offline')};
+  const p=page('pages/ComicDetailsPage','ComicDetailsPage',{AppInit:{init:async()=>{}},
+    SourceManager:{find:()=>fixture},TagRouting:{tags:()=>[]},ChapterNavigation:{sections:()=>[]},
+    HistoryDao:{find:async()=>({ep:2,page:5})},ComicType:{fromKey:()=>({value:1})},
+    DownloadQueue:{add:async()=>({id:'task',status:'paused'}),resume:async id=>{started.push(id)}},
+    Log:{audit:(t,s,m)=>fs.appendFileSync(log,`TraceID=${t} [${s}] ${m}\n`),warn:()=>{}},
+    router:{pushUrl:async r=>routes.push(r)},promptAction:{showToast:()=>{}}});
+  p.sourceKey='a';p.comicId='book';p.reloadFavorites=async()=>{};
+  await p.load();assert.equal(p.details,cached);assert.equal(p.error,'offline');
+  assert.equal(p.resumeLabel,'续读 · 第 2 章第 5 页');
+  p.openReader();await p.queueDownload();assert.equal(routes.length,1);
+  assert.equal(routes[0].url,'pages/ReaderPage');assert.equal(routes[0].params.resume,true);
+  assert.deepEqual(started,['task']);
+  await p.load();assert.equal(p.details,cached);
  });
  assert.doesNotMatch(fs.readFileSync(log,'utf8'),/private body|token=x|message"|Authorization/);
  console.log(`PASS ${count} production details adapter/media/comments/viewer/page cases; no SDK/device/network/account acceptance.`);

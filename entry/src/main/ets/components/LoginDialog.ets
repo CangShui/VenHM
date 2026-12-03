@@ -40,8 +40,8 @@ export struct LoginDialog {
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
         Button('取消').attributeModifier(UiStyles.secondary).margin({ left: 8, bottom: 8 })
           .layoutWeight(1)
-          .backgroundColor('#F1F3F5')
-          .fontColor('#333333')
+          .backgroundColor(UiTheme.control)
+          .fontColor(UiTheme.ink)
           .onClick(() => {
             this.controller?.close();
           })

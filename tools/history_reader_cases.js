@@ -93,6 +93,8 @@ class FakeDate extends Date {
 const env = {
   Date: FakeDate,
   SwiperController: class { changeIndex(index) { this.target = index; } },
+  setInterval: () => 1,
+  clearInterval: () => {},
   setTimeout: fn => { layoutTasks.push(fn); return layoutTasks.length; },
   clearTimeout: () => {},
   Scroller: class { scrollToIndex(index) { this.target = index; } },
@@ -104,12 +106,15 @@ const env = {
     save: (history) => { saves.push({ ...history }); return Promise.resolve(); }
   },
   SourceManager: { find: () => source },
+  CacheManager: { payloads: () => ({ pageList: (key, id, ep) =>
+    key === 'real-key' && id === 'comic' && ep === 'a' ? ['cached-a1', 'cached-a2'] : undefined }) },
   AppInit: { init: async () => { settingsReady = true; } },
   AppContext: { ensureInitialized: () => {}, context: {} },
   // This suite isolates history/settings behaviour; real fullscreen lease
   // ownership/races are tested in reader_window_chrome_cases.js.
   ReaderWindowChrome: class { enter() { return Promise.resolve(); } leave() { return Promise.resolve(); } },
   Settings: {
+    getString: (_key, fallback) => fallback,
     get readerMode() {
       if (!settingsReady) throw new Error('Settings.init() has not been called');
       modeReads++;
@@ -209,6 +214,15 @@ async function readerControlFlowCases() {
   reader.requestedPage = 1;
   await reader.load();
   eq([reader.epId, reader.currentPage, reads], ['b', 0, 0], 'explicit chapter starts at page 1, no history read');
+
+  reset();
+  source.loadCachedComicInfo = async () => details;
+  source.loadComicInfo = async () => ({ error: true, errorMessage: 'offline' });
+  source.loadComicPages = async () => ({ error: true, errorMessage: 'offline' });
+  reader = make();
+  await reader.load();
+  eq([reader.epId, reader.error, reader.images], ['a', '', ['cached-a1', 'cached-a2']],
+    'cached details and a stored chapter list let the reader open while offline');
 
   reset();
   stored = { epId: 'gone', ep: 1, page: 2 };

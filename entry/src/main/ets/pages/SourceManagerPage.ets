@@ -5,7 +5,6 @@ import { SourceManager } from '../source/SourceManager';
 import { SourceRepositories, SourceRepository } from '../source/SourceRepository';
 import { SourceInstaller } from '../source/SourceInstaller';
 import { InstalledSource } from '../storage/SourceDao';
-import { JsRuntimeStatus } from '../source/JsRuntime';
 import { AppContext } from '../foundation/AppContext';
 import { AppInit } from '../foundation/AppInit';
 import { RepositoryParams } from '../model/RouteParams';
@@ -152,6 +151,41 @@ struct SourceManagerPage {
       });
   }
 
+  private async browseRecommendedSources(): Promise<void> {
+    try {
+      const repo = await SourceRepositories.add('Venera 漫画源', 'https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/index.json');
+      if (!this.disposed) {
+        this.repositories = SourceRepositories.all();
+        this.openRepository(repo);
+      }
+    } catch (error) {
+      if (!this.disposed) { promptAction.showToast({ message: '无法打开推荐源，请稍后重试' }); }
+    }
+  }
+
+  private confirmRemoveSource(source: ComicSource): void {
+    this.getUIContext().showAlertDialog({
+      title: `卸载「${source.name}」？`,
+      message: '卸载后不能通过这个源在线阅读，已下载的漫画和阅读记录会保留。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: '卸载', action: () => { this.removeSource(source.key); } }
+    });
+  }
+
+  private async removeSource(key: string): Promise<void> {
+    const trace = `source-remove-${Date.now()}`;
+    Log.audit(trace, '卸载漫画源', '用户已确认，保留阅读记录与下载');
+    try {
+      await SourceInstaller.uninstall(key);
+      await SourceManager.reloadInstalled();
+      await this.reload();
+      Log.audit(trace, '卸载完成', '已刷新可用源列表');
+    } catch (error) {
+      Log.audit(trace, '卸载失败', '漫画源未能卸载');
+      if (!this.disposed) { promptAction.showToast({ message: '卸载失败，请重试' }); }
+    }
+  }
+
   private openSourceSettings(key: string): void {
     router.pushUrl({ url: 'pages/SourceSettingsPage', params: { key: key } })
       .catch((error: Object) => {
@@ -200,25 +234,6 @@ struct SourceManagerPage {
               .backgroundColor(UiTheme.dangerSoft).borderRadius(18).margin({ top: 12 })
           }
 
-          this.groupHeader('扩展运行时')
-          Column({ space: 12 }) {
-            Row({ space: 14 }) {
-              Stack() { UiIcon({ name: 'layers', color: '#7A64CB', iconSize: 23 }) }
-                .width(46).height(46).borderRadius(15).backgroundColor('#F0EBFC')
-              Text('QuickJS 漫画源脚本').fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink).layoutWeight(1)
-              Text(JsRuntimeStatus.isAvailable ? '可用' : '未接入').fontSize(12)
-                .fontColor(JsRuntimeStatus.isAvailable ? UiTheme.success : '#D69A2D')
-            }.width('100%')
-            if (JsRuntimeStatus.isAvailable) {
-              Text(`引擎版本: ${JsRuntimeStatus.engineVersion}`).fontSize(12).fontColor(UiTheme.secondary)
-              Text(`自检 evaluate(): ${JsRuntimeStatus.smokeResult}`).fontSize(12).fontColor(UiTheme.secondary)
-            } else {
-              Text(JsRuntimeStatus.unavailableReason).fontSize(12).fontColor(UiTheme.danger).lineHeight(20)
-            }
-            Text(`源脚本目录: ${AppContext.sourceDir}`).fontSize(11).fontColor(UiTheme.muted).lineHeight(18)
-          }.alignItems(HorizontalAlign.Start).width('100%').padding(20)
-            .backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius)
-
           this.groupHeader('源仓库')
           Column() {
             Column({ space: 14 }) {
@@ -232,9 +247,8 @@ struct SourceManagerPage {
                 Button('添加仓库').attributeModifier(UiStyles.primary).margin({ right: 10, bottom: 8 }).onClick(() => {
                   this.addRepository();
                 })
-                Button('填入 venera-configs').attributeModifier(UiStyles.secondary).margin({ bottom: 8 }).onClick(() => {
-                  this.repoUrlInput = 'https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/index.json';
-                })
+                Button('浏览推荐源').attributeModifier(UiStyles.secondary).margin({ bottom: 8 })
+                  .onClick(() => { this.browseRecommendedSources(); })
               }.width('100%')
             }.width('100%').padding(20)
             ForEach(this.repositories, (repo: SourceRepository) => {
@@ -247,30 +261,11 @@ struct SourceManagerPage {
             }, (repo: SourceRepository) => repo.id)
           }.width('100%').backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius).clip(true)
 
-          this.groupHeader(`已安装脚本（${this.installedSources.length}）`)
+          this.groupHeader('可用漫画源')
           if (this.installedSources.length === 0) {
-            Text('还没有安装任何 .js 源。先添加仓库，再浏览并安装。')
-              .fontSize(13).fontColor(UiTheme.muted).lineHeight(21).width('100%').padding(22)
-              .backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius)
-          } else {
-            Column({ space: 12 }) {
-              ForEach(this.installedSources, (item: InstalledSource) => {
-                Column({ space: 12 }) {
-                  Row() {
-                    Text(item.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink).layoutWeight(1)
-                    Text(`v${item.version}`).fontSize(12).fontColor(UiTheme.muted)
-                  }.width('100%').constraintSize({ minHeight: 32 })
-                  Text(`${item.key} · ${item.fileName}`).fontSize(12).fontColor(UiTheme.muted).lineHeight(18)
-                  Button('源设置 ›').attributeModifier(UiStyles.secondary).onClick(() => {
-                    this.openSourceSettings(item.key);
-                  })
-                }.alignItems(HorizontalAlign.Start).width('100%').padding(20)
-                  .backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius)
-              }, (item: InstalledSource) => item.key)
-            }.width('100%')
+            Text('还没有在线漫画源。添加仓库后，可选择要安装的源。')
+              .fontSize(14).fontColor(UiTheme.secondary).lineHeight(21).width('100%').padding(16)
           }
-
-          this.groupHeader(`内置源（${this.builtinSources.length}）`)
           Column({ space: 12 }) {
             ForEach(this.builtinSources, (source: ComicSource) => {
               Column({ space: 12 }) {
@@ -281,7 +276,7 @@ struct SourceManagerPage {
                     Text(source.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink)
                     Text(source.key).fontSize(12).fontColor(UiTheme.muted)
                   }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                  Text(`v${source.version}`).fontSize(12).fontColor(UiTheme.muted)
+                  Text(source.key === 'local' ? '内置' : `v${source.version}`).fontSize(12).fontColor(UiTheme.muted)
                 }.width('100%').constraintSize({ minHeight: 48 })
                 Flex({ wrap: FlexWrap.Wrap }) {
                   this.capabilityRow('搜索', source.supportsSearch)
@@ -290,6 +285,12 @@ struct SourceManagerPage {
                   this.capabilityRow('章节', source.loadComicPages !== undefined)
                   this.capabilityRow('分类', source.supportsCategory)
                 }.width('100%')
+                if (source.key !== 'local') {
+                  Row({ space: 8 }) {
+                    Button('源设置').attributeModifier(UiStyles.quiet).onClick(() => { this.openSourceSettings(source.key); })
+                    Button('卸载').attributeModifier(UiStyles.secondary).onClick(() => { this.confirmRemoveSource(source); })
+                  }
+                }
                 if (source.account !== undefined) {
                   Divider().color(UiTheme.line)
                   Text(this.loggedKeys.includes(source.key) ? '已登录' : '未登录')

@@ -1,3 +1,4 @@
+import { UiLayout } from '../components/UiLayout';
 import { UiTheme, UiIcon } from '../components/UiKit';
 import { UiStyles } from '../components/UiModifiers';
 import { router, promptAction } from '@kit.ArkUI';
@@ -24,6 +25,7 @@ import { SearchHistoryDao, SearchHistoryEntry } from '../storage/SearchHistoryDa
  */
 @Component
 export struct SearchView {
+  @State private coverColumns: number = 3;
   @State sourceOptions: string[] = [];
   @State selectedIndex: number = -1;
   @State selectedSourceKey: string = '';
@@ -152,10 +154,9 @@ export struct SearchView {
     const key = this.selectedSourceKey;
     this.filtersSourceKey = ''; this.filterLoading = true; this.filterError = '';
     this.filterGroups = []; this.filterValues = [];
-    this.session.cancel(); this.mirror();
     try {
       const source = this.currentSource();
-      if (source === undefined) { throw new Error('原先选择的源已移除；请选择其他源，不会自动换源'); }
+      if (source === undefined) { throw new Error('所选源已移除，请重新选择'); }
       if (source.search?.loadPage === undefined) { throw new Error('所选源不支持搜索；当前选源仍与探索、分类保持一致'); }
       let groups: SearchOptions[] = source.search.searchOptions ?? [];
       if (source.search.optionsLoader !== undefined) {
@@ -170,9 +171,8 @@ export struct SearchView {
     } catch (error) {
       if (this.disposed || version !== this.filterVersion || key !== this.selectedSourceKey) { return; }
       const source = this.currentSource();
-      this.filterError = source === undefined ? '原先选择的源已移除；请选择其他源，不会自动换源' :
-        source.search?.loadPage === undefined ? '所选源不支持搜索；仍与探索、分类保持一致，可在任一处重新选择' :
-          '搜索筛选配置无效或加载失败，请刷新；不会静默忽略筛选';
+      this.filterError = source === undefined ? (key.length > 0 ? '所选源已移除，请重新选择' : '请先选择搜索范围') :
+        source.search?.loadPage === undefined ? '此源不支持搜索，请切换漫画源' : '筛选项加载失败，请重试';
       Log.audit(`search-options-ui-${Date.now()}`, '筛选配置异常', '未回显源异常、关键词或参数；请对照源声明');
     } finally {
       if (!this.disposed && version === this.filterVersion && key === this.selectedSourceKey) { this.filterLoading = false; }
@@ -183,7 +183,7 @@ export struct SearchView {
     if (this.filterLoading || this.filtersSourceKey !== this.selectedSourceKey) { return; }
     try {
       this.filterValues = SearchFilterPolicy.change(this.filterGroups, this.filterValues, index, key);
-      this.session.cancel(); this.mirror(); this.filterError = '';
+      this.filterError = '';
     } catch (error) { this.filterError = '筛选项已变化，请刷新后重试'; }
   }
 
@@ -197,6 +197,7 @@ export struct SearchView {
   }
 
   async doSearch(): Promise<void> {
+    this.keyword = this.keyword.trim();
     try { this.inputController.stopEditing(); }
     catch (error) { Log.warn('SearchView', 'keyboard dismissal unavailable; continuing search'); }
     SearchHistoryDao.remember(this.keyword).then(() => { this.reloadHistory(); })
@@ -237,6 +238,11 @@ export struct SearchView {
     }).catch(() => { if (!this.disposed) { this.history = []; } });
   }
 
+  private searchAgain(term: string): void {
+    this.keyword = term;
+    this.doSearch();
+  }
+
   private removeHistory(term: string): void {
     SearchHistoryDao.remove(term).then(() => { this.reloadHistory(); })
       .catch(() => { Log.warn('SearchView', 'search history delete failed'); });
@@ -271,10 +277,36 @@ export struct SearchView {
 
   /** "更多" opens the full pager locked to that result's own source. */
   private moreOf(group: AggregatedSearchGroup): void {
-    if (SourceManager.find(group.sourceKey) === undefined) { this.error = '原始源已移除，不会改用其他源'; return; }
+    if (SourceManager.find(group.sourceKey) === undefined) { this.error = '此结果的漫画源已移除'; return; }
     const params: CategoryComicsParams = { sourceKey: group.sourceKey, page: 'search',
       keyword: this.aggregate.keyword, label: `${group.sourceName} · 搜索` };
     router.pushUrl({ url: 'pages/CategoryComicsPage', params: params }).catch(() => { this.error = '无法打开该源完整结果，请重试'; });
+  }
+
+  @Builder
+  searchHistory() {
+    if (this.history.length > 0) {
+      Row({ space: 8 }) {
+        Text('搜索历史').fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink).layoutWeight(1)
+        Button('清空').attributeModifier(UiStyles.quiet).onClick(() => { this.clearHistory(); })
+      }.width('100%').padding({ left: 20, right: 20 })
+      List() {
+        ForEach(this.history, (entry: SearchHistoryEntry) => {
+          ListItem() {
+            Row() {
+              Button(entry.term, { type: ButtonType.Normal })
+                .layoutWeight(1).height(48).backgroundColor(Color.Transparent).fontSize(15).fontColor(UiTheme.ink)
+                .onClick(() => { this.searchAgain(entry.term); })
+              Button('×').width(44).height(44).fontSize(18).fontColor(UiTheme.secondary)
+                .backgroundColor(Color.Transparent).accessibilityText(`删除搜索记录 ${entry.term}`)
+                .onClick(() => { this.removeHistory(entry.term); })
+            }.width('100%').backgroundColor(UiTheme.surface)
+          }
+        }, (entry: SearchHistoryEntry) => entry.term)
+      }.layoutWeight(1).width('calc(100% - 40vp)').borderRadius(UiTheme.controlRadius).clip(true)
+    } else {
+      EmptyView({ message: '输入漫画名或关键词' }).layoutWeight(1)
+    }
   }
 
   @Builder
@@ -315,7 +347,7 @@ export struct SearchView {
       if (group.status === 'loading' || group.status === 'queued') {
         Text(group.status === 'queued' ? '等待搜索…' : '搜索中…').fontSize(13).height(100)
       } else if (group.status === 'failed') {
-        Text(group.error).fontSize(13).fontColor('#D93025')
+        Text(group.error).fontSize(13).fontColor(UiTheme.danger)
         Button('重试此源').attributeModifier(UiStyles.secondary).onClick(() => { this.aggregate.retry(group.sourceKey); })
       } else if (group.status === 'empty' || group.status === 'cancelled') {
         Text(group.status === 'empty' ? '该源暂无结果' : '搜索已暂停；点击搜索重新执行').fontSize(13).height(70)
@@ -350,10 +382,7 @@ export struct SearchView {
         Row({ space: 10 }) {
         TextInput({ placeholder: '输入关键字', text: this.keyword, controller: this.inputController })
           .layoutWeight(1).height(48).fontSize(15).borderRadius(18).backgroundColor(UiTheme.surface).padding({ left: 18, right: 18 })
-          .onChange((value: string) => {
-            this.keyword = value;
-            this.stopQueries();
-          })
+          .onChange((value: string) => { this.keyword = value; })
           .onSubmit(() => { this.doSearch(); })
         Button('搜索').attributeModifier(UiStyles.primary).width(80).height(48).enabled(this.aggregated || (!this.filterLoading && !this.loading))
           .onClick(() => { this.doSearch(); })
@@ -365,7 +394,7 @@ export struct SearchView {
       } else if (this.filterLoading) {
         LoadingView({ message: '正在读取源筛选…' }).height(48)
       } else if (this.filterError.length > 0) {
-        Text(this.filterError).fontColor('#D93025').fontSize(12).padding(8)
+        Text(this.filterError).fontColor(UiTheme.danger).fontSize(12).padding(8)
         Button('刷新筛选').attributeModifier(UiStyles.secondary).onClick(() => { this.reloadFilters(); })
       } else if (this.filterGroups.length > 0) {
         Row({ space: 8 }) {
@@ -387,7 +416,7 @@ export struct SearchView {
         if (this.loading && this.groups.length === 0) {
           LoadingView({ message: '聚合搜索中…' }).layoutWeight(1)
         } else if (!this.searched) {
-          EmptyView({ message: '选择“聚合搜索”并输入关键字开始' }).layoutWeight(1)
+          this.searchHistory()
         } else if (this.groups.length === 0) {
           EmptyView({ message: '没有可搜索的源' }).layoutWeight(1)
         } else {
@@ -402,23 +431,7 @@ export struct SearchView {
       } else if (this.error.length > 0 && this.results.length === 0) {
         ErrorView({ message: this.error, onRetry: () => { this.doSearch(); } }).layoutWeight(1)
       } else if (!this.searched) {
-        if (this.history.length > 0) {
-          Row({ space: 8 }) {
-            Text('搜索历史').fontSize(16).fontWeight(FontWeight.Bold).fontColor(UiTheme.ink).layoutWeight(1)
-            Button('清空').attributeModifier(UiStyles.quiet).onClick(() => { this.clearHistory(); })
-          }.width('100%').padding({ left: 20, right: 20, top: 6 })
-          List() {
-            ForEach(this.history, (entry: SearchHistoryEntry) => {
-              ListItem() {
-                Row({ space: 8 }) {
-                  Text(entry.term).fontSize(14).fontColor(UiTheme.ink).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Button('删除').attributeModifier(UiStyles.danger).onClick(() => { this.removeHistory(entry.term); })
-                }.width('100%').padding({ left: 16, right: 12, top: 8, bottom: 8 }).backgroundColor(UiTheme.surface)
-              }
-            }, (entry: SearchHistoryEntry) => entry.term)
-          }.cachedCount(1).height(220).width('calc(100% - 40vp)').borderRadius(24).clip(true)
-        }
-        EmptyView({ message: '选择漫画源、筛选与关键字开始搜索' }).layoutWeight(1)
+        this.searchHistory()
       } else if (this.results.length === 0) {
         EmptyView({ message: '没有找到结果' }).layoutWeight(1)
       } else {
@@ -432,15 +445,16 @@ export struct SearchView {
           GridItem() {
             Column({ space: 10 }) {
               if (this.error.length > 0) {
-                Text(this.error).fontColor('#D93025').fontSize(12).width('100%').textAlign(TextAlign.Center)
+                Text(this.error).fontColor(UiTheme.danger).fontSize(12).width('100%').textAlign(TextAlign.Center)
               }
               Text(`已加载 ${this.results.length} 条`).fontSize(12).fontColor(UiTheme.muted)
               Button(this.loadingMore ? '加载中…' : (this.ended ? '已到末页' : (this.error.length > 0 ? '重试加载更多' : '加载更多')))
                 .attributeModifier(UiStyles.secondary).enabled(!this.loadingMore && !this.ended)
                 .onClick(() => { this.loadMore(); })
             }.width('100%').padding({ top: 10, bottom: 28 }).alignItems(HorizontalAlign.Center)
-          }.columnStart(0).columnEnd(2)
-        }.columnsTemplate('1fr 1fr 1fr').cachedCount(6).columnsGap(10).rowsGap(14)
+          }.columnStart(0).columnEnd(this.coverColumns - 1)
+        }.columnsTemplate(UiLayout.grid(this.coverColumns))
+          .onAreaChange((_old: Area, area: Area) => { this.coverColumns = UiLayout.coverColumns(Number(area.width)); }).cachedCount(6).columnsGap(10).rowsGap(14)
           .padding({ left: 20, right: 20, bottom: 12 }).width('100%').layoutWeight(1)
           .onReachEnd(() => { this.reachEnd(); })
 

@@ -28,10 +28,11 @@ function memoryFS(){
  return{api,files,dirs,calls,file,mkdir,remove};
 }
 function environment(){
- const disk=memoryFS(),db={history:0,favorites:0,folders:0},initCalls=[],sourceCalls=[],historyListeners=new Set(),favoriteListeners=new Set();
+ const disk=memoryFS(),db={history:0,favorites:0,folders:0},initCalls=[],sourceCalls=[],toasts=[],historyListeners=new Set(),favoriteListeners=new Set();
  const c=vm.createContext({console,fs:disk.api,AppContext:{localComicDir:'/app/files/local_comics'},
   AppInit:{init:async()=>{initCalls.push('init')}},
-  Log:{audit(){},info(){},warn(){},error(){}},router:{pushUrl:async()=>{}},promptAction:{showToast(){}},
+  Log:{audit(trace,stage,message){fs.appendFileSync(log,`[${trace}] ${stage}：${message}\n`)},info(){},warn(){},error(){}},
+  router:{pushUrl:async()=>{}},promptAction:{showToast:({message})=>toasts.push(message)},
   HistoryDao:{addListener:f=>historyListeners.add(f),removeListener:f=>historyListeners.delete(f),list:async()=>{db.history++;return[]}},
   FavoritesDao:{addListener:f=>favoriteListeners.add(f),removeListener:f=>favoriteListeners.delete(f),list:async()=>{db.favorites++;return[]},listFolders:async()=>{db.folders++;return[]}},
   TabsController:class{changeIndex(){}},UiBridge:{registerBuilder(){}},
@@ -42,16 +43,16 @@ function environment(){
  const local=new c.T.LocalSource(),scan=local.explorePages[0].loadPage;
  local.explorePages[0].loadPage=async p=>{sourceCalls.push(p);return await scan(p)};
  c.SourceManager={find:k=>k==='local'?local:undefined};
- return{c,disk,db,initCalls,sourceCalls,historyListeners,favoriteListeners,local,signal:c.T.LocalLibrarySignal,
+ return{c,disk,db,initCalls,sourceCalls,toasts,historyListeners,favoriteListeners,local,signal:c.T.LocalLibrarySignal,
   ok:v=>new c.T.Res(v),scan:async()=>plain((await local.explorePages[0].loadPage(1)).dataOrNull),
   comic:(name='comic')=>disk.file('/app/files/local_comics/'+name+'/1.png'),
   home:()=>new c.T.HomeView(),shelf:()=>new c.T.BookshelfView(),index:()=>new c.T.Index()};
 }
 const viewSetup=kind=>{const e=environment(),p=kind==='home'?e.home():e.shelf();return{e,p,
- local:()=>kind==='home'?p.reloadLocal():p.reloadLocalComics(),full:()=>kind==='home'?p.reload():p.refresh(),
+ local:()=>kind==='home'?p.reloadLocal():p.reloadLocalComics('测试刷新'),full:()=>kind==='home'?p.reload():p.refresh(),
  activate:()=>{p.active=true;p.appeared=true;if(kind!=='home'){p.disposed=false;p.visible=true;}},
  hide:()=>{p.active=false;p.onHostChanged()},rows:()=>plain(p.localComics)};};
-let count=0,passed=0,finished=false;const EXPECTED=45,failures=[];
+let count=0,passed=0,finished=false;const EXPECTED=50,failures=[];
 process.on('beforeExit',()=>{if(!finished){console.error(`LOCAL_LIBRARY_INCOMPLETE count=${count}/${EXPECTED}`);process.exitCode=1}});
 async function test(name,fn){let timer;try{await Promise.race([Promise.resolve().then(fn),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('ASYNC_WATCHDOG '+name)),4000)})]);passed++;fs.appendFileSync(log,'PASS '+name+'\n')}catch(error){failures.push({name,error:String(error.stack)});fs.appendFileSync(log,'FAIL '+name+'\n'+error.stack+'\n')}finally{clearTimeout(timer);count++}}
 (async()=>{
@@ -82,13 +83,60 @@ async function test(name,fn){let timer;try{await Promise.race([Promise.resolve()
   await test(kind+' disappear unsubscribes and repeated appearance does not multiply notifications',async()=>{const f=viewSetup(kind);f.p.aboutToAppear();f.p.aboutToAppear();await tick();const before=f.e.sourceCalls.length;f.e.signal.notify();await tick();assert.equal(f.e.sourceCalls.length-before,1);f.p.aboutToDisappear();const scans=f.e.sourceCalls.length;f.e.signal.notify();await tick();assert.equal(f.e.sourceCalls.length,scans)});
   await test(kind+' repeated notify old response cannot replace latest library state',async()=>{const f=viewSetup(kind);f.p.aboutToAppear();await tick();const first=deferred(),second=deferred();let calls=0;f.e.local.explorePages[0].loadPage=()=>++calls===1?first.promise:second.promise;f.e.signal.notify();await tick();f.e.signal.notify();await tick();second.resolve(f.e.ok([]));await tick();first.resolve(f.e.ok([{id:'old'}]));await tick();assert.equal(f.rows().length,0);f.p.aboutToDisappear()});
   await test(kind+' host watcher before component appearance cannot start work',async()=>{const f=viewSetup(kind);f.p.active=true;f.p.hostRevision++;f.p.onHostChanged();await tick();assert.deepEqual(f.e.db,{history:0,favorites:0,folders:0});assert.equal(f.e.sourceCalls.length,0)});
-  await test(kind+' hiding during database listing prevents subsequent list and cover work',async()=>{const f=viewSetup(kind),gate=deferred();f.activate();if(kind==='home')f.e.c.HistoryDao.list=()=>{f.e.db.history++;return gate.promise};else f.e.c.FavoritesDao.listFolders=()=>{f.e.db.folders++;return gate.promise};const old=f.full();await tick();f.hide();gate.resolve([]);await old;assert.equal(f.e.db.favorites,0);assert.equal(f.e.sourceCalls.length,0)});
+  await test(kind+' hiding during database listing prevents new database or cover work',async()=>{
+   const f=viewSetup(kind),gate=deferred();f.activate();
+   if(kind==='home')f.e.c.HistoryDao.list=()=>{f.e.db.history++;return gate.promise};
+   else f.e.c.FavoritesDao.listFolders=()=>{f.e.db.folders++;return gate.promise};
+   const old=f.full();await tick();f.hide();const scans=f.e.sourceCalls.length;
+   if(kind==='home')assert.equal(scans,0);
+   gate.resolve([]);await old;assert.equal(f.e.db.favorites,0);assert.equal(f.e.sourceCalls.length,scans);
+  });
   await test(kind+' old full refresh finally cannot stop a newer visible refresh spinner',async()=>{const f=viewSetup(kind),oldGate=deferred(),newGate=deferred();f.activate();let calls=0;f.e.c.AppInit.init=()=>{calls++;return calls===1?oldGate.promise:calls===2?newGate.promise:Promise.resolve()};const old=f.full();await tick();f.hide();f.p.active=true;f.p.onHostChanged();await tick();assert.equal(f.p.loading,true);oldGate.resolve();await old;const stillLoading=f.p.loading;newGate.resolve();await tick();assert.equal(stillLoading,true);assert.equal(f.p.loading,false)});
  }
  await test('Index entry show/hide toggles resident-tab active bridge and increments refresh revision',async()=>{const e=environment(),p=e.index();const old=p.hostRevision;p.onPageHide();assert.equal(p.hostVisible,false);p.onPageShow();assert.equal(p.hostVisible,true);assert.equal(p.hostRevision,old+1);const s=read('entry/src/main/ets/pages/Index.ets');assert.match(s,/HomeView\([\s\S]*?hostRevision: this\.hostRevision, active: this\.hostVisible && this\.currentIndex === 0/);assert.match(s,/BookshelfView\([\s\S]*?hostRevision: this\.hostRevision, active: this\.hostVisible && this\.currentIndex === 1/)});
  await test('Home local strip source structure uses all items in horizontal Scroll and no slice six',async()=>{const s=read('entry/src/main/ets/features/HomeView.ets'),start=s.indexOf('  localStrip()'),end=s.indexOf('  build()',start),strip=s.slice(start,end);assert.match(strip,/Scroll\(\)/);assert.match(strip,/ForEach\(this\.localComics,/);assert.match(strip,/ScrollDirection\.Horizontal/);assert.doesNotMatch(strip,/slice\(/);assert.doesNotMatch(s,/localComics\.slice/);const f=viewSetup('home');for(let i=0;i<9;i++)f.e.comic('real-'+i);f.p.aboutToAppear();await tick();assert.equal(f.rows().length,9);f.p.aboutToDisappear()});
  await test('production queue completion and deletion signal refresh Home against same fake filesystem',async()=>{const q=require('./download_test_harness').downloads(),e=environment();e.c.fs=q.ctx.fs;q.ctx.LocalLibrarySignal=e.signal;const home=e.home();home.aboutToAppear();await tick();assert.equal(home.localComics.length,0);const task=await q.Queue.add('fixture','comic');await q.Queue.resume(task.id);await tick();assert.equal(home.localComics.length,1);const before=q.calls.length;await q.Queue.deleteTask(task.id);await tick();assert.equal(home.localComics.length,0);assert.equal(q.calls.length,before);home.aboutToDisappear()});
- await test('production queue deletion refreshes Bookshelf while preserving unrelated imported comic',async()=>{const q=require('./download_test_harness').downloads(),e=environment();e.c.fs=q.ctx.fs;q.ctx.LocalLibrarySignal=e.signal;q.dirs.add('/app/files/local_comics/imported');q.files.set('/app/files/local_comics/imported/1.png','image');const shelf=e.shelf();shelf.aboutToAppear();await tick();assert.equal(shelf.localComics.length,1);const task=await q.Queue.add('fixture','comic');await q.Queue.resume(task.id);await tick();assert.equal(shelf.localComics.length,2);await q.Queue.deleteTask(task.id);await tick();assert.equal(shelf.localComics.length,1);assert.equal(shelf.localComics[0].id,'imported');assert.equal(q.files.has('/app/files/local_comics/imported/1.png'),true);shelf.aboutToDisappear()});
+ await test('production queue completion and deletion refresh an already populated local shelf',async()=>{
+  const q=require('./download_test_harness').downloads(),e=environment();e.c.fs=q.ctx.fs;q.ctx.LocalLibrarySignal=e.signal;
+  q.dirs.add('/app/files/local_comics/imported');q.files.set('/app/files/local_comics/imported/1.png','image');
+  const shelf=e.shelf();shelf.aboutToAppear();await tick();shelf.selectSegment(1);await tick();assert.equal(shelf.localComics.length,1);
+  const task=await q.Queue.add('fixture','comic');await q.Queue.resume(task.id);await tick();
+  assert.equal(shelf.localComics.length,2);assert.equal(shelf.filteredComics(shelf.localComics).length,2);
+  await q.Queue.deleteTask(task.id);await tick();assert.equal(shelf.localComics.length,1);assert.equal(shelf.localComics[0].id,'imported');
+  assert.equal(q.files.has('/app/files/local_comics/imported/1.png'),true);shelf.aboutToDisappear();
+ });
+ await test('Bookshelf grid binds ForEach to current state instead of receiving a frozen list',()=>{
+  const source=read('entry/src/main/ets/features/BookshelfView.ets');
+  assert.match(source,/comicGrid\(isLocal: boolean\)\s*\{\s*Grid\(\)\s*\{[\s\S]*?ForEach\(this\.filteredComics\(isLocal \? this\.localComics : this\.favorites\),/);
+  assert.match(source,/this\.comicGrid\(true\)/);
+  assert.match(source,/this\.segmentIndex === 0 && this\.error\.length > 0/);
+ });
+ await test('manual local refresh appends new comics without reading the favorites database',async()=>{
+  const f=viewSetup('shelf');f.e.comic('old');f.p.aboutToAppear();await tick();
+  f.p.selectSegment(1);await tick();
+  const db={...f.e.db};
+  f.e.c.FavoritesDao.listFolders=()=>{assert.fail('manual local refresh queried favorites')};
+  f.e.comic('new');await f.p.refreshCurrentSegment();
+  assert.deepEqual(f.e.db,db);assert.deepEqual(f.rows().map(r=>r.id),['new','old']);assert.deepEqual(f.e.toasts,[]);
+  f.p.aboutToDisappear();
+ });
+ await test('switching to local comics rescans even when an older list is already present',async()=>{
+  const f=viewSetup('shelf');f.e.comic('old');f.p.aboutToAppear();await tick();assert.equal(f.rows().length,1);
+  f.e.comic('new');f.p.selectSegment(1);await tick();assert.deepEqual(f.rows().map(r=>r.id),['new','old']);f.p.aboutToDisappear();
+ });
+ await test('returning to visible Bookshelf rescans the library even if favorites fail',async()=>{
+  const f=viewSetup('shelf');f.e.comic('old');f.p.aboutToAppear();await tick();f.p.selectSegment(1);await tick();
+  f.hide();f.e.comic('downloaded');f.e.signal.notify();await tick();assert.equal(f.rows().length,1);
+  f.e.c.FavoritesDao.listFolders=async()=>{throw Error('fixture db unavailable')};f.p.active=true;f.p.onHostChanged();
+  await tick();assert.deepEqual(f.rows().map(r=>r.id),['downloaded','old']);assert.match(f.p.error,/fixture db unavailable/);
+  f.p.aboutToDisappear();
+ });
+ await test('manual scan failure keeps previously loaded comics and reports the failure',async()=>{
+  const f=viewSetup('shelf');f.e.comic('old');f.p.aboutToAppear();await tick();f.p.selectSegment(1);await tick();
+  f.e.local.explorePages[0].loadPage=async()=>f.e.c.T.Res.fail('fixture scan failed');
+  await f.p.refreshCurrentSegment();assert.deepEqual(f.rows().map(r=>r.id),['old']);assert.deepEqual(f.e.toasts,['本地漫画刷新失败，请重试']);
+  f.p.aboutToDisappear();
+ });
  assert.equal(count,EXPECTED,'fixed final case count');finished=true;
  const report=`${failures.length?'FAIL':'PASS'} ${passed}/${EXPECTED} local library refresh cases; executed=${count}; local production-method fixtures only; no SDK/device/network/user data.`;
  console.log(report);fs.appendFileSync(log,report+'\n');

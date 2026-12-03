@@ -118,7 +118,7 @@ export struct VeneraUiDialog {
             Button(this.busy ? '处理中…' : action.text).attributeModifier(UiStyles.secondary).margin({ left: 8, bottom: 8 })
               .fontSize(14)
               .fontColor(action.style === 'danger' ? UiTheme.danger : (action.style === 'filled' ? '#FFFFFF' : UiTheme.ink))
-              .backgroundColor(action.style === 'danger' ? UiTheme.dangerSoft : (action.style === 'filled' ? UiTheme.accent : '#EDF0F5'))
+              .backgroundColor(action.style === 'danger' ? UiTheme.dangerSoft : (action.style === 'filled' ? UiTheme.primary : UiTheme.control))
               .enabled(!this.busy)
               .onClick(() => {
                 this.runAction(action, index);
@@ -156,11 +156,11 @@ export struct VeneraUiDialog {
           }
         })
       if (this.error.length > 0) {
-        Text(this.error).fontSize(12).fontColor('#D93025').width('100%')
+        Text(this.error).fontSize(12).fontColor(UiTheme.danger).width('100%')
       }
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
         Button('取消').attributeModifier(UiStyles.secondary).margin({ left: 8, bottom: 8 })
-          .fontSize(14).backgroundColor('#F1F3F5').fontColor('#333333')
+          .fontSize(14).backgroundColor(UiTheme.control).fontColor(UiTheme.ink)
           .onClick(() => {
             UiBridge.cancelAnswer();
           })
@@ -186,7 +186,7 @@ export struct VeneraUiDialog {
             Row({ space: 8 }) {
               Text(this.selected === index ? '●' : '○')
                 .fontSize(14)
-                .fontColor(this.selected === index ? '#0A59F7' : '#BBBBBB')
+                .fontColor(this.selected === index ? UiTheme.primary : '#BBBBBB')
               Text(option).fontSize(14).layoutWeight(1)
             }
             .width('100%')
@@ -203,7 +203,7 @@ export struct VeneraUiDialog {
 
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
         Button('取消').attributeModifier(UiStyles.secondary).margin({ left: 8, bottom: 8 })
-          .fontSize(14).backgroundColor('#F1F3F5').fontColor('#333333')
+          .fontSize(14).backgroundColor(UiTheme.control).fontColor(UiTheme.ink)
           .onClick(() => {
             UiBridge.cancelAnswer();
           })
@@ -220,7 +220,7 @@ export struct VeneraUiDialog {
       Text(request.title).fontSize(14).fontColor(UiTheme.secondary)
       if (request.onCancel !== undefined) {
         Button('取消').attributeModifier(UiStyles.secondary).margin({ left: 8, bottom: 8 })
-          .fontSize(14).backgroundColor('#F1F3F5').fontColor('#333333')
+          .fontSize(14).backgroundColor(UiTheme.control).fontColor(UiTheme.ink)
           .onClick(() => {
             UiBridge.cancelLoadingRequest();
           })
@@ -246,7 +246,7 @@ export struct VeneraUiDialog {
     }
     .width('100%')
     .padding(20)
-    .backgroundColor('#FFFFFF')
+    .backgroundColor(UiTheme.surface)
     .borderRadius(24)
   }
 }

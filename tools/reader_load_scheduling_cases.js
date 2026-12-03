@@ -9,11 +9,13 @@ const tick=()=>new Promise(r=>setImmediate(r));
 function env(){
  const requests=[],pipeline=[],released=[],cancelled=[],decoded=[],disk=new Map();
  let cookie='';
+ let pipelineBytes=new ArrayBuffer(4);
  const ctx=vm.createContext({Map,Set,Promise,ArrayBuffer,Uint8Array,
   Log:{audit:(t,s,m)=>fs.appendFileSync(log,`TraceID=${t} [${s}] ${m}\n`),warn:()=>{}},
   CookieJar:{header:()=>cookie},imageCacheKey:(u,h,ck,tr)=>`${u}|${ck}|${tr}`,
   ImageTransforms:{cancel:t=>cancelled.push(t),apply:async b=>b},
-  ImagePipeline:{fetch:async config=>{pipeline.push(config.url);return new ArrayBuffer(4)}},
+  ImagePipeline:{fetch:async config=>{pipeline.push(config.url);return pipelineBytes}},
+  fs:{OpenMode:{READ_ONLY:0},openSync:()=>({fd:1}),closeSync:()=>{}},
   CacheManager:{imageStore:()=>({
     has:key=>disk.has(key),
     touch:()=>{},
@@ -22,7 +24,7 @@ function env(){
   })},
   HttpClient:{getBytes:(url,headers,trace,signal,progress)=>new Promise((resolve,reject)=>{
     const sub=signal?.subscribe(()=>reject(Error('IMAGE_REQUEST_CANCELLED')));
-    requests.push({url,progress,resolve:()=>{signal?.unsubscribe(sub);resolve({ok:true,bytes:new ArrayBuffer(4)})}});
+    requests.push({url,progress,resolve:(bytes=new ArrayBuffer(4))=>{signal?.unsubscribe(sub);resolve({ok:true,bytes})}});
   })},
   image:{createImageSource:()=>({
     getImageInfo:async()=>({size:{width:4000,height:6000}}),
@@ -34,12 +36,30 @@ function env(){
  });
  const code=['RequestCancellation','ImageLoadQueue','ImageLoader'].map(n=>read(`entry/src/main/ets/network/${n}.ets`)).join('\n');
  vm.runInContext(stripTypeScriptTypes(code,{mode:'transform'})+'\nglobalThis.Q=ImageLoadQueue;globalThis.L=ImageLoader;globalThis.logicalId=logicalImageIdentity;',ctx);
- return{...ctx,requests,pipeline,released,cancelled,decoded,disk,setCookie:v=>{cookie=v}};
+ return{...ctx,requests,pipeline,released,cancelled,decoded,disk,setCookie:v=>{cookie=v},setPipelineBytes:v=>{pipelineBytes=v}};
 }
 const cfg=url=>({url,method:'GET',headers:new Map(),modifyImage:''});
 let count=0;
 async function test(name,fn){await fn();count++;fs.appendFileSync(log,`TraceID=reader-load-tests 响应返回 PASS ${name}\n`);}
 (async()=>{
+ await test('GIF bytes follow the same online, disk, memory and local paths without a second HTTP request',async()=>{
+  const e=env(),gif=Uint8Array.from([71,73,70,56,57,97,1,0]).buffer;
+  const start=e.L.acquireRequest(cfg('no-gif-extension'), 'gif-http',()=>true,false,true,600,0,'logical-gif');
+  await tick();e.requests[0].resolve(gif);const online=await start;
+  assert.equal(online.gif.bytes,gif);assert.equal(online.width,600);online.release();
+  const mem=e.L.acquireMemoryLogical('logical-gif','gif-mem',600,0);
+  assert.equal(mem.gif.bytes,gif);mem.release();
+  e.L.onMemoryPressure();
+  const disk=await e.L.acquireDiskLogical('logical-gif','gif-disk',()=>true,600);
+  assert.equal(disk.gif.bytes,gif);disk.release();assert.equal(e.requests.length,1);
+  e.setPipelineBytes(gif);
+  const dynamic=await e.L.acquireRequest({...cfg('dynamic'),onLoadFailed:'fixture'},'gif-dynamic',()=>true,false,true,600,0,'logical-dyn');
+  assert.equal(dynamic.gif.bytes,gif);dynamic.release();
+  const local=await e.L.acquireRequest(cfg('file:///sandbox/chapter/PAGE.GIF'),'gif-local');
+  assert.equal(local.gif.path,'/sandbox/chapter/PAGE.GIF');assert.equal(local.gif.bytes,undefined);local.release();
+  const staticImage=await e.L.acquireRequest(cfg('file:///sandbox/chapter/PAGE.png'),'image-local');
+  assert.equal(staticImage.gif,undefined);staticImage.release();
+ });
  await test('export pin keeps the displayed page alive across widget retirement and cache clear',async()=>{
   const e=env(),pending=e.L.acquireRequest(cfg('album-page'),'view');await tick();
   e.requests[0].resolve();const view=await pending,album=view.retain();

@@ -1,3 +1,4 @@
+import { UiLayout } from '../components/UiLayout';
 import { UiTheme, UiIcon } from '../components/UiKit';
 import { UiStyles } from '../components/UiModifiers';
 import { router } from '@kit.ArkUI';
@@ -22,6 +23,8 @@ import { SelectedSource } from './SelectedSource';
  */
 @Component
 export struct ExploreView {
+  @State private coverColumns: number = 3;
+  @Prop @Watch('refreshSourcesOnReturn') hostRevision: number = 0;
   @State sourceNames: string[] = [];
   @State sourceIndex: number = 0;
   @State pageTitles: string[] = [];
@@ -79,9 +82,23 @@ export struct ExploreView {
     return source.explorePages[this.pageIndex];
   }
 
+  private refreshSourcesOnReturn(): void {
+    if (!this.initialized || this.disposed) { return; }
+    const selected = SelectedSource.initialize();
+    const keys = SourceManager.all().filter((source: ComicSource) => source.key !== 'local')
+      .map((source: ComicSource) => source.key);
+    if (keys.join(',') === this.sourceKeys.join(',') && selected === this.selectedSourceKey) { return; }
+    this.selectedSourceKey = selected;
+    this.reloadSources();
+  }
+
+  private openSourceManager(): void {
+    router.pushUrl({ url: 'pages/SourceManagerPage' }).catch(() => { this.error = '无法打开源管理'; });
+  }
+
   private reloadSources(): void {
     if (!this.initialized) { this.aboutToAppear(); return; }
-    const list = SourceManager.all();
+    const list = SourceManager.all().filter((source: ComicSource) => source.key !== 'local');
     this.sourceKeys = list.map((source: ComicSource) => source.key);
     this.sourceNames = list.map((source: ComicSource) => source.name);
     this.sourceIndex = this.sourceKeys.indexOf(this.selectedSourceKey);
@@ -225,8 +242,8 @@ export struct ExploreView {
       Button('刷新').attributeModifier(UiStyles.secondary)
         .fontSize(13)
         .height(44)
-        .backgroundColor('#F1F3F5')
-        .fontColor('#333333')
+        .backgroundColor(UiTheme.control)
+        .fontColor(UiTheme.ink)
         .onClick(() => {
           this.reloadSources();
         })
@@ -243,7 +260,7 @@ export struct ExploreView {
           ForEach(this.pageTitles, (title: string, index: number) => {
             Text(title)
               .fontSize(13)
-              .fontColor(this.pageIndex === index ? '#0A59F7' : '#666666')
+              .fontColor(this.pageIndex === index ? UiTheme.accent : UiTheme.secondary)
               .backgroundColor(this.pageIndex === index ? UiTheme.accentSoft : UiTheme.surface)
               .borderRadius(16)
               .padding({ left: 20, right: 20, top: 12, bottom: 12 })
@@ -268,8 +285,15 @@ export struct ExploreView {
 
       if (!this.ready) {
         LoadingView({ message: '正在初始化…' }).layoutWeight(1)
+      } else if (this.sourceNames.length === 0 && this.initialized) {
+        Column({ space: 12 }) {
+          Text('还没有在线漫画源').fontSize(18).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink)
+          Button('添加漫画源').attributeModifier(UiStyles.primary).onClick(() => { this.openSourceManager(); })
+        }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center)
       } else if (this.loading && this.comics.length === 0) {
         LoadingView({ message: '正在加载内容…' }).layoutWeight(1)
+      } else if (this.initialized && this.selectedSourceKey.length > 0 && this.pageTitles.length === 0) {
+        EmptyView({ message: '此源没有探索页面，请在上方切换漫画源' }).layoutWeight(1)
       } else if (this.error.length > 0 && this.comics.length === 0) {
         ErrorView({
           message: this.error,
@@ -298,21 +322,22 @@ export struct ExploreView {
           GridItem() {
             Column({ space: 10 }) {
               if (this.error.length > 0) {
-                Text(this.error).fontSize(12).fontColor('#D93025').width('100%').textAlign(TextAlign.Center)
+                Text(this.error).fontSize(12).fontColor(UiTheme.danger).width('100%').textAlign(TextAlign.Center)
               }
               Text(`已加载 ${this.comics.length} 条`).fontSize(12).fontColor(UiTheme.muted)
               Button(this.loading ? '加载中…' : (!this.hasMore ? '已到末页' : (this.error.length > 0 ? '重试加载更多' : '加载更多')))
                 .attributeModifier(UiStyles.secondary).enabled(!this.loading && this.hasMore)
                 .onClick(() => { this.loadPage(this.currentPage + 1); })
-            }.width('100%').padding({ top: 10, bottom: 28 }).alignItems(HorizontalAlign.Center)
-          }.columnStart(0).columnEnd(2)
+            }.width('100%').padding({ top: 10, bottom: UiTheme.bottomInset }).alignItems(HorizontalAlign.Center)
+          }.columnStart(0).columnEnd(this.coverColumns - 1)
 
         }
-        .columnsTemplate('1fr 1fr 1fr')
+        .columnsTemplate(UiLayout.grid(this.coverColumns))
+          .onAreaChange((_old: Area, area: Area) => { this.coverColumns = UiLayout.coverColumns(Number(area.width)); })
         .cachedCount(6)
         .columnsGap(10)
         .rowsGap(14)
-        .padding({ left: 20, right: 20, bottom: 12 })
+        .padding({ left: 20, right: 20, bottom: 8 })
         .width('100%')
         .layoutWeight(1)
         .onReachEnd(() => { this.reachEnd(); })
@@ -320,6 +345,6 @@ export struct ExploreView {
       }
     }
     .width('100%')
-    .height('100%').backgroundColor(UiTheme.page).padding({ bottom: UiTheme.bottomInset })
+    .height('100%').backgroundColor(UiTheme.page)
   }
 }

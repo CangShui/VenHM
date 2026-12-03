@@ -24,12 +24,20 @@ struct ReaderSettingsPage {
     this.disposed = false;
     const params = router.getParams() as ReaderSettingsParams;
     this.comicId = params?.comicId ?? ''; this.sourceKey = params?.sourceKey ?? '';
-    this.scope = this.comicId.length > 0 && this.sourceKey.length > 0 ? 'comic' : 'global';
     this.initialize();
   }
   aboutToDisappear(): void { this.disposed = true; }
   private async initialize(): Promise<void> {
-    try { await AppInit.init(); if (!this.disposed) { this.refresh(); } }
+    try {
+      await AppInit.init();
+      if (this.disposed) { return; }
+      if (this.comicId.length > 0 && ReaderSettings.enabled('comic', this.comicId, this.sourceKey)) {
+        this.scope = 'comic';
+      } else if (ReaderSettings.enabled('device')) {
+        this.scope = 'device';
+      }
+      this.refresh();
+    }
     catch (error) { if (!this.disposed) { this.error = String(error); } }
     finally { if (!this.disposed) { this.busy = false; } }
   }
@@ -50,7 +58,7 @@ struct ReaderSettingsPage {
     this.busy = true; this.error = '';
     try {
       await ReaderSettings.set(this.scope, this.comicId, this.sourceKey, name, value);
-      if (!this.disposed) { this.refresh(); promptAction.showToast({ message: '阅读设置已确认保存' }); }
+      if (!this.disposed) { this.refresh(); }
     } catch (error) {
       if (!this.disposed) { this.error = String(error); this.refreshSafe(); }
     } finally { if (!this.disposed) { this.busy = false; } }
@@ -183,9 +191,9 @@ struct ReaderSettingsPage {
               .fontSize(12).fontColor(UiTheme.ink).lineHeight(20).width('100%')
             Text('进入正文时菜单隐藏；点正中显示菜单，点其他任意位置翻页。菜单打开时点正文只关闭菜单，不会同时翻页。长图模式一次翻动一屏；缩放、滚动和加载中不误翻页。')
               .fontSize(12).fontColor(UiTheme.secondary).lineHeight(20).width('100%')
-            this.switchOption('双击缩放（不关闭pinch/pan）', 'enableDoubleTapToZoom', this.options.enableDoubleTapToZoom)
+            this.switchOption('双击缩放', 'enableDoubleTapToZoom', this.options.enableDoubleTapToZoom)
             this.switchOption('画廊跳页动画', 'enablePageAnimation', this.options.enablePageAnimation)
-            Text('长按翻页区可拖动四条边界，点「完成」保存布局。轻点中间区域呼出底栏，长按则将按住的图片保存到系统相册。双击和双指缩放仍可用。')
+            Text('在正文底栏点「调整点击区域」，拖动边界并保存。轻点中间区域呼出底栏；长按任意已加载的图片可保存到相册。')
               .fontSize(12).fontColor(UiTheme.secondary).lineHeight(20).width('100%')
             this.switchOption('音量键翻页（仅阅读器前台）', 'enableTurnPageByVolumeKey', this.options.enableTurnPageByVolumeKey)
             Text('仅在章节已加载、阅读器显示时注册系统按键消费；关闭/离开立即释放。上键上一页、下键下一页。不修改设备音量，不使用音量变化轮询。设备不支持时阅读器会提示。')
@@ -203,22 +211,16 @@ struct ReaderSettingsPage {
           UiSectionHeading({ title: '自动阅读' })
           Column() {
             this.sliderOption('每页停留时间（秒）', 'autoPageTurningInterval', this.options.autoPageTurningInterval, 0.1, 10, 0.1)
+            this.choiceOption('纵向自动阅读', 'autoScrollStyle', this.options.autoScrollStyle,
+              ['smooth', 'stepped'], ['平滑滚动', '逐屏翻页'])
+            if (this.options.autoScrollStyle === 'smooth') {
+              this.sliderOption('纵向滚动速度（vp/秒）', 'autoScrollSpeed', this.options.autoScrollSpeed, 10, 1000, 10)
+            }
             this.switchOption('自动阅读允许跨章节', 'autoReadingAcrossChapters', this.options.autoReadingAcrossChapters)
-            Text('所有模式均按每页停留秒数自动前进。连续/瀑布模式每次前进一屏；加载未就绪、滚动、缩放、菜单打开和后台期间等待，不连续跳过未显示的页。')
+            Text('纵向连续和瀑布流可平滑滚动；翻页模式仍按设定的停留时间翻页。触摸、缩放、打开菜单或图片尚未就绪时会暂停。')
               .fontSize(12).fontColor(UiTheme.secondary).lineHeight(20).width('100%')
           }.width('100%').padding({ left: 20, right: 20, top: 4, bottom: 20 }).backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius)
 
-          UiSectionHeading({ title: '原版设置支持范围' })
-          Column({ space: 10 }) {
-            Text('模式、分屏、点击翻页和动画等设置按全局、设备或漫画保存。正文里拖动调整的点击区域在本机所有漫画间共用。')
-              .fontSize(12).fontColor(UiTheme.secondary).lineHeight(20).width('100%')
-            Text('未移植（不提供无效开关）：自动版式检测与按版式模式、墨水屏硬件刷新、鼠标滚轮倍率、系统状态栏、预加载数量、自定义图片处理、章节评论/章末评论、快捷双击或滑动收藏。预加载继续使用单邻居懒加载窗口。')
-              .fontSize(12).fontColor(UiTheme.secondary).lineHeight(20).width('100%')
-          }.width('100%').padding(20).backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius)
-          if (this.error.length > 0) {
-            Text(this.error).fontSize(13).fontColor(UiTheme.danger).width('100%').padding(18)
-              .backgroundColor(UiTheme.dangerSoft).borderRadius(18).margin({ top: 16 })
-          }
           Button('重置当前设置层').attributeModifier(UiStyles.danger).enabled(!this.busy).onClick(() => { this.reset(); }).margin({ top: 20 })
         }.alignItems(HorizontalAlign.Start).width('100%').padding({ left: UiTheme.gutter, right: UiTheme.gutter, bottom: 32 })
       }.layoutWeight(1).width('100%').scrollBar(BarState.Off)

@@ -1,10 +1,11 @@
+import { AppAppearance } from '../foundation/AppAppearance';
+import { UiStyles } from '../components/UiModifiers';
 import { router } from '@kit.ArkUI';
 import { promptAction } from '@kit.ArkUI';
 import { AppInit } from '../foundation/AppInit';
 import { AppContext } from '../foundation/AppContext';
-import { JsRuntimeStatus } from '../source/JsRuntime';
 import { SourceManager } from '../source/SourceManager';
-import { UiTheme, UiIcon, UiSettingsRow, UiSectionHeading } from '../components/UiKit';
+import { UiTheme, UiSettingsRow, UiSectionHeading } from '../components/UiKit';
 import BuildProfile from 'BuildProfile';
 
 /**
@@ -16,6 +17,9 @@ import BuildProfile from 'BuildProfile';
  */
 @Component
 export struct SettingsView {
+  @State private appearance: string = 'system';
+  @State private appearanceSaving: boolean = false;
+  private readonly appearanceModes: string[] = ['system', 'light', 'dark'];
   @State sourceCount: number = 0;
   @State initError: string = '';
 
@@ -25,6 +29,7 @@ export struct SettingsView {
       .then(() => {
         this.initError = '';
         this.sourceCount = SourceManager.all().length;
+        this.appearance = AppAppearance.current();
       })
       .catch((error: Object) => {
         // The Previewer does not show toasts reliably, so surface the failure
@@ -33,16 +38,35 @@ export struct SettingsView {
       });
   }
 
+  private async chooseAppearance(index: number): Promise<void> {
+    const mode = this.appearanceModes[index];
+    if (mode === undefined || this.appearanceSaving) { return; }
+    this.appearanceSaving = true;
+    try {
+      await AppAppearance.select(mode);
+      this.appearance = mode;
+    } catch (error) { promptAction.showToast({ message: '外观未修改，请重试' }); }
+    finally { this.appearanceSaving = false; }
+  }
+
   build() {
     Scroll() {
       Column() {
         if (this.initError.length > 0) {
           Column({ space: 6 }) {
-            Text('初始化失败（以下为真实错误信息）').fontSize(13).fontWeight(FontWeight.Medium).fontColor(UiTheme.danger)
+            Text('初始化失败').fontSize(13).fontWeight(FontWeight.Medium).fontColor(UiTheme.danger)
             Text(this.initError).fontSize(12).fontColor(UiTheme.danger).lineHeight(18)
           }.alignItems(HorizontalAlign.Start).width('100%').padding(18)
             .backgroundColor(UiTheme.dangerSoft).borderRadius(UiTheme.cardRadius)
         }
+
+        this.groupHeader('外观')
+        Row({ space: 8 }) {
+          ForEach(['跟随系统', '浅色', '深色'], (label: string, index: number) => {
+            Button(label).attributeModifier(this.appearanceModes[index] === this.appearance ? UiStyles.primary : UiStyles.quiet)
+              .layoutWeight(1).enabled(!this.appearanceSaving).onClick(() => { this.chooseAppearance(index); })
+          }, (label: string) => label)
+        }.width('100%').padding(12).backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius)
 
         this.groupHeader('阅读')
         Column() {
@@ -59,7 +83,7 @@ export struct SettingsView {
         this.groupHeader('内容与存储')
         Column() {
           UiSettingsRow({
-            title: '缓存管理', subtitle: '查看占用、设置上限与清理缓存', icon: 'folder', tint: '#D69A2D', tone: '#FFF4DF', divider: true,
+            title: '缓存管理', subtitle: '查看占用、设置上限与清理缓存', icon: 'folder', tint: UiTheme.warmInk, tone: UiTheme.warm, divider: true,
             onTap: () => {
               router.pushUrl({ url: 'pages/CacheSettingsPage' }).catch(() => {
                 promptAction.showToast({ message: '打开缓存管理失败，请稍后重试' });
@@ -67,7 +91,7 @@ export struct SettingsView {
             }
           })
           UiSettingsRow({
-            title: '下载任务', subtitle: '管理已有漫画下载', icon: 'download', tint: '#05AA7B', tone: '#E5F7F1',
+            title: '下载任务', subtitle: '管理已有漫画下载', icon: 'download', tint: UiTheme.success, tone: UiTheme.green,
             onTap: () => {
               router.pushUrl({ url: 'pages/DownloadsPage' }).catch((error: Object) => {
                 promptAction.showToast({ message: String(error) });
@@ -88,7 +112,7 @@ export struct SettingsView {
             }
           })
           UiSettingsRow({
-            title: '网络收藏', subtitle: '查看漫画源中的收藏', icon: 'bookmark', tint: '#D9913D', tone: '#FFF2E4', divider: true,
+            title: '网络收藏', subtitle: '查看漫画源中的收藏', icon: 'bookmark', tint: UiTheme.warmInk, tone: UiTheme.warm, divider: true,
             onTap: () => {
               router.pushUrl({ url: 'pages/NetworkFavoritesPage' }).catch(() => {
                 promptAction.showToast({ message: '打开网络收藏失败，请稍后重试' });
@@ -96,7 +120,7 @@ export struct SettingsView {
             }
           })
           UiSettingsRow({
-            title: '本地收藏', subtitle: '收藏漫画并检查更新', icon: 'refresh', tint: '#05AA7B', tone: '#E5F7F1',
+            title: '更新检查', subtitle: '查看书架漫画是否有新章节', icon: 'refresh', tint: UiTheme.success, tone: UiTheme.green,
             onTap: () => {
               router.pushUrl({ url: 'pages/FollowUpdatesPage' }).catch(() => {
                 promptAction.showToast({ message: '打开本地收藏失败，请稍后重试' });
@@ -105,41 +129,21 @@ export struct SettingsView {
           })
         }.width('100%').backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius).clip(true)
 
-        this.groupHeader('关于与运行时')
+        this.groupHeader('关于')
         Column() {
-          Row({ space: 16 }) {
-            Stack() { UiIcon({ name: 'layers', color: '#7A64CB', iconSize: 23 }) }
-              .width(46).height(46).borderRadius(15).backgroundColor('#F0EBFC')
-            Column({ space: 5 }) {
-              Text('QuickJS 漫画源脚本').fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink)
-              Text(JsRuntimeStatus.isAvailable ? '可以加载 .js 漫画源' : JsRuntimeStatus.unavailableReason)
-                .fontSize(12).fontColor(UiTheme.muted).lineHeight(18)
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            Text(JsRuntimeStatus.isAvailable ? '可用' : '未接入').fontSize(12)
-              .fontColor(JsRuntimeStatus.isAvailable ? UiTheme.success : '#D69A2D')
-          }.width('100%').constraintSize({ minHeight: 82 }).padding(18)
-          Divider().color(UiTheme.line).margin({ left: 80, right: 18 })
-          Row({ space: 16 }) {
-            Stack() { UiIcon({ name: 'info', color: '#6487CF', iconSize: 23 }) }
-              .width(46).height(46).borderRadius(15).backgroundColor('#EDF2FF')
-            Column({ space: 5 }) {
-              Text('VenHM').fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink)
-              Text('VeneraNext 的原生鸿蒙（ArkTS/ArkUI）移植').fontSize(12).fontColor(UiTheme.muted).lineHeight(18)
-              Text('bundle: com.venerahm.reader').fontSize(11).fontColor(UiTheme.muted)
-              Text(`v${BuildProfile.VERSION_NAME} · 构建 ${BuildProfile.BUILD_STAMP}`).fontSize(11).fontColor(UiTheme.muted)
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-          }.width('100%').padding(18)
-          Divider().color(UiTheme.line).margin({ left: 80, right: 18 })
-          UiSettingsRow({
-            title: '开发者设置', subtitle: '调试、自检与验收工具', icon: 'info',
-            tint: '#6487CF', tone: '#EDF2FF',
-            onTap: () => {
+          Column({ space: 6 }) {
+            Text('VenHM').fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink)
+            Text(`v${BuildProfile.VERSION_NAME} · 构建 ${BuildProfile.BUILD_STAMP}`).fontSize(13).fontColor(UiTheme.secondary)
+            Text('GPL-3.0').fontSize(12).fontColor(UiTheme.secondary)
+          }.alignItems(HorizontalAlign.Start).width('100%').padding(18)
+          if (BuildProfile.DEBUG) {
+            UiSettingsRow({ title: '开发者设置', subtitle: '诊断与自检', icon: 'info', onTap: () => {
               router.pushUrl({ url: 'pages/UsabilityPage' }).catch(() => {
-                promptAction.showToast({ message: '打开开发者设置失败，请稍后重试' });
+                promptAction.showToast({ message: '打开开发者设置失败' });
               });
-            }
-          })
-        }.width('100%').backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius)
+            } })
+          }
+        }.width('100%').backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius).clip(true)
       }.width('100%').padding({ left: UiTheme.gutter, right: UiTheme.gutter, bottom: UiTheme.bottomInset })
     }.width('100%').height('100%').backgroundColor(UiTheme.page).scrollBar(BarState.Off)
   }

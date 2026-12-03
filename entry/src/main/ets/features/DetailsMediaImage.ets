@@ -1,3 +1,4 @@
+import { UiTheme } from '../components/UiKit';
 import { image } from '@kit.ImageKit';
 import { ImageLoader, ImageLease } from '../network/ImageLoader';
 import { SourceManager } from '../source/SourceManager';
@@ -71,7 +72,7 @@ export struct DetailsMediaImage {
             y: (this.viewportHeight - this.cropHeight() * this.factor()) / 2 - this.region.y * this.factor() })
       } else if (this.failed) {
         Column({ space: 6 }) {
-          Text('图片加载失败').fontSize(12).fontColor('#888888')
+          Text('图片加载失败').fontSize(12).fontColor(UiTheme.muted)
           Button('重试').fontSize(12).onClick(() => { this.reload(); })
         }.width('100%').height('100%').justifyContent(FlexAlign.Center)
       } else {

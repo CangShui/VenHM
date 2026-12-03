@@ -245,7 +245,7 @@ struct SourceSettingsPage {
                     .attributeModifier(UiStyles.secondary).enabled(this.busyKey.length === 0)
                     .onClick(() => { this.runCallback(field); })
                 } else {
-                  Text('该设置类型暂不支持或回调无效').fontSize(13).fontColor('#D69A2D')
+                  Text('该设置类型暂不支持或回调无效').fontSize(13).fontColor(UiTheme.warmInk)
                 }
               }.alignItems(HorizontalAlign.Start).width('100%').constraintSize({ minHeight: 80 }).padding(20)
                 .backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius)

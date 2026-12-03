@@ -1,3 +1,4 @@
+import { UiLayout } from '../components/UiLayout';
 import { router } from '@kit.ArkUI';
 import { Comic } from '../model/Comic';
 import { ComicDetailsParams, RankingParams } from '../model/RouteParams';
@@ -14,6 +15,7 @@ import { UiStyles } from '../components/UiModifiers';
 @Entry
 @Component
 struct RankingPage {
+  @State private coverColumns: number = 3;
   @State sourceName: string = '';
   @State comics: Comic[] = [];
   @State options: SelectOption[] = [];
@@ -134,7 +136,8 @@ struct RankingPage {
                 sourceKey: comic.sourceKey, comicId: comic.id, onTapCell: () => { this.openComic(comic); } })
             }
           }, (comic: Comic) => `${comic.sourceKey}@${comic.id}`)
-        }.columnsTemplate('1fr 1fr 1fr').cachedCount(6).columnsGap(12).rowsGap(18).padding({ top: 12, bottom: 12 }).layoutWeight(1).width('100%')
+        }.columnsTemplate(UiLayout.grid(this.coverColumns))
+          .onAreaChange((_old: Area, area: Area) => { this.coverColumns = UiLayout.coverColumns(Number(area.width)); }).cachedCount(6).columnsGap(12).rowsGap(18).padding({ top: 12, bottom: 12 }).layoutWeight(1).width('100%')
         if (this.error.length > 0) {
           Text(this.error).fontSize(13).fontColor(UiTheme.danger).lineHeight(20).padding(14).width('100%').backgroundColor(UiTheme.dangerSoft).borderRadius(16)
           Button('重试').attributeModifier(UiStyles.secondary).enabled(!this.loading).onClick(() => { this.retry(); })

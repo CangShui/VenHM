@@ -1,3 +1,6 @@
+import { Res } from '../model/Res';
+import { batteryInfo } from '@kit.BasicServicesKit';
+import { CacheManager } from '../storage/CacheSettings';
 import { router } from '@kit.ArkUI';
 import { promptAction } from '@kit.ArkUI';
 import { window } from '@kit.ArkUI';
@@ -99,11 +102,17 @@ struct ReaderPage {
   @State zoomed: boolean = false;
   @State zoomReset: number = 0;
   private autoTimer: number = -1;
+  private autoSampleAt: number = 0;
+  private autoTouchDown: boolean = false;
+  private manualScrolling: boolean = false;
   private autoTrace: string = '';
   private keepScreenWindow?: window.Window;
   private oldKeepScreenOn: boolean = false;
   private keepScreenTail: Promise<void> = Promise.resolve();
   @State readerBrightness: number = -1;
+  @State private statusTime: string = '';
+  private statusTimer: number = -1;
+  private sessionBrightness?: number;
   /** 1-based page shown by the page slider; follows the visible page. */
   @State pageSlider: number = 1;
   /** True while the next/previous chapter loads over already-rendered pages. */
@@ -167,19 +176,38 @@ struct ReaderPage {
     this.enterReaderFullscreen();
   }
 
+  private syncReaderStatus(): void {
+    if (this.statusTimer >= 0) { clearInterval(this.statusTimer); this.statusTimer = -1; }
+    if (!this.visible || !this.options.enableClockAndBatteryInfoInReader) { return; }
+    this.updateReaderStatus();
+    this.statusTimer = setInterval(() => { this.updateReaderStatus(); }, 30000);
+  }
+
+  private updateReaderStatus(): void {
+    const now = new Date();
+    const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    try {
+      const level = batteryInfo.batterySOC;
+      this.statusTime = level >= 0 && level <= 100 ? `${time} · ${level}%` : time;
+    } catch (error) { this.statusTime = time; }
+  }
+
   onPageShow(): void {
     this.visible = true;
     this.leavingReader = false;
     this.enterReaderFullscreen();
+    this.syncReaderStatus();
     this.reloadSettings();
   }
 
   onPageHide(): void {
     this.visible = false;
+    this.syncReaderStatus();
     this.releaseReaderControls();
     this.layoutVersion++;
     this.layoutPending = false;
     this.scrolling = false;
+    this.manualScrolling = false;
     this.stopAutoRead('页面隐藏');
     this.restoreBrightness();
     this.saveProgress(true);
@@ -187,6 +215,7 @@ struct ReaderPage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.syncReaderStatus();
     this.releaseReaderControls();
     this.stopAutoRead('页面退出');
     this.restoreBrightness();
@@ -302,17 +331,17 @@ struct ReaderPage {
     if (source.loadComicInfo === undefined) {
       throw new Error(`${source.name} 不支持详情加载，无法确认章节`);
     }
-    const result = await source.loadComicInfo(this.comicId);
+    const result = await source.loadComicInfo(this.comicId).catch((error: Object): Res<ComicDetails> =>
+      Res.fail<ComicDetails>('漫画详情暂时无法加载'));
+    let details = result.error ? undefined : result.dataOrNull;
+    if (details === undefined && source.loadCachedComicInfo !== undefined && this.isCurrentLoad(version)) {
+      details = await source.loadCachedComicInfo(this.comicId);
+      if (details !== undefined) { Log.audit(`reader-load-${version}`, '恢复缓存目录', '在线详情未返回，使用上次保存的章节目录'); }
+    }
     if (!this.isCurrentLoad(version)) {
       return;
     }
-    if (result.error) {
-      throw new Error(result.errorMessage ?? '详情加载失败，无法确认章节');
-    }
-    const details: ComicDetails | undefined = result.dataOrNull;
-    if (details === undefined) {
-      throw new Error('详情返回空数据，无法确认章节；原阅读记录已保留。');
-    }
+    if (details === undefined) { throw new Error(result.errorMessage ?? '无法确认章节，请重试'); }
     this.sourceKey = source.key;
     if (details.title.length > 0) {
       this.title = details.title;
@@ -347,14 +376,17 @@ struct ReaderPage {
     if (source.loadComicPages === undefined) {
       throw new Error(`${source.name} 不支持章节加载`);
     }
-    const result = await source.loadComicPages(this.comicId, epId);
+    const result = await source.loadComicPages(this.comicId, epId).catch((error: Object): Res<string[]> =>
+      Res.fail<string[]>('章节暂时无法加载'));
     if (!this.isCurrentLoad(version)) {
       return;
     }
-    if (result.error) {
-      throw new Error(result.errorMessage ?? '章节加载失败');
+    let images: string[] = result.error ? [] : (result.dataOrNull ?? []);
+    if (images.length === 0 && result.error && source.loadCachedComicInfo !== undefined) {
+      images = CacheManager.payloads().pageList(source.key, this.comicId, epId) ?? [];
+      if (images.length > 0) { Log.audit(`reader-load-${version}`, '恢复缓存页列表', `在线章节未返回，使用已保存的 ${images.length} 页`); }
     }
-    const images: string[] = result.dataOrNull ?? [];
+    if (result.error && images.length === 0) { throw new Error(result.errorMessage ?? '章节加载失败'); }
     const pageIndex = ReadingPosition.pageIndex(page, images.length);
     if (pageIndex < 0 || images.some((url: string) => url.trim().length === 0)) {
       throw new Error('该章节没有有效图片；原阅读记录已保留。');
@@ -683,6 +715,11 @@ struct ReaderPage {
 
   /** Observe the stable canvas without intercepting List/Swiper, pinch, or double-tap. */
   private onReaderSurfaceTouch(event: TouchEvent): void {
+    if (event.type === TouchType.Down) { this.autoTouchDown = true; }
+    else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      this.autoTouchDown = false;
+      this.autoSampleAt = Date.now();
+    }
     if (event.type === TouchType.Up || event.type === TouchType.Cancel) { this.touchedLease = undefined; }
     if (this.zoneEditor || this.albumBusy) { return; }
     const finger = event.type === TouchType.Up ? event.changedTouches[0] : event.touches[0];
@@ -696,7 +733,7 @@ struct ReaderPage {
       if (this.canvasGesture === undefined) { this.canvasGesture = new ReaderCanvasGesture(); }
       this.canvasDownGeneration = this.zoomReset;
       this.canvasDownLoad = this.loadVersion;
-      this.canvasGesture.begin(finger.windowX, finger.windowY, Date.now(), event.touches.length);
+      this.canvasGesture.begin(finger.windowX, finger.windowY, Date.now(), event.touches.length, this.options.enableDoubleTapToZoom);
       if (event.touches.length === 1 && this.canSwipeChapter() && !this.scrolling) {
         this.swipeFromTop = this.atVerticalEdge(false);
         this.swipeFromBottom = this.atVerticalEdge(true);
@@ -735,6 +772,7 @@ struct ReaderPage {
       if (width <= 0 || height <= 0) { return; }
       const x = (this.canvasGesture.downX - this.viewportLeft) / width;
       const y = (this.canvasGesture.downY - this.viewportTop) / height;
+      if (!this.options.enableDoubleTapToZoom) { this.onReaderViewportTap(x, y); return; }
       const version = this.canvasTapVersion; const generation = this.zoomReset;
       const load = this.loadVersion;
       this.canvasTapTimer = setTimeout((): void => {
@@ -789,7 +827,8 @@ struct ReaderPage {
   }
 
   private setBrightnessValue(percent: number): void {
-    const val = Math.max(0.1, Math.min(1.0, percent / 100));
+    const val = percent < 20 ? -1 : Math.min(1, percent / 100);
+    this.sessionBrightness = val;
     this.brightnessTail = this.brightnessTail.then(async (): Promise<void> => {
       if (this.disposed || !this.visible) { return; }
       if (this.brightnessWindow === undefined) {
@@ -810,15 +849,19 @@ struct ReaderPage {
     this.showChapters = false;
     this.toolbarVisible = false;
     this.showModeMenu = false;
-    this.speedDraft = Math.round(Math.max(0.1, Math.min(10, this.options.autoPageTurningInterval)) * 10) / 10;
+    this.speedDraft = this.smoothAutoScroll() ? this.options.autoScrollSpeed :
+      Math.round(Math.max(0.1, Math.min(10, this.options.autoPageTurningInterval)) * 10) / 10;
     this.showSpeedMenu = true;
   }
 
   private selectAutoSpeed(seconds: number): void {
     if (!Number.isFinite(seconds) || this.disposed || !this.visible || this.loading || !this.progressReady) { return; }
-    const selected = Math.round(Math.max(0.1, Math.min(10, seconds)) * 10) / 10;
-    this.stopAutoRead('调整每页停留时间');
-    this.options.autoPageTurningInterval = selected;
+    const smooth = this.smoothAutoScroll();
+    const selected = smooth ? Math.round(Math.max(10, Math.min(1000, seconds))) :
+      Math.round(Math.max(0.1, Math.min(10, seconds)) * 10) / 10;
+    this.stopAutoRead('调整自动阅读速度');
+    if (smooth) { this.options.autoScrollSpeed = selected; }
+    else { this.options.autoPageTurningInterval = selected; }
     this.speedDraft = selected;
     // Apply this reading session's speed without mutating global/device prefs.
     this.dismissReaderMenu();
@@ -994,18 +1037,34 @@ struct ReaderPage {
     }).catch((error: Object) => { Log.audit(this.autoTrace, '自动阅读亮屏异常', '窗口策略操作失败；计时器停止与页面退出保护仍生效'); });
   }
 
+  private smoothAutoScroll(): boolean {
+    return this.isVerticalFlow() && this.options.autoScrollStyle === 'smooth';
+  }
+
   private async autoStep(): Promise<void> {
+    const now = Date.now();
+    const elapsed = Math.min(64, Math.max(0, now - this.autoSampleAt));
+    this.autoSampleAt = now;
+    const smooth = this.smoothAutoScroll();
     if (!this.autoReading || this.toolbarVisible || this.showChapters || this.loading || !this.progressReady ||
-      this.disposed || !this.visible || this.zoomed) {
+      this.disposed || !this.visible || this.zoomed || this.autoTouchDown || this.zoneEditor || this.albumBusy) {
       return;
     }
-    if (this.scrolling || this.layoutPending || !this.visibleImagesReady()) { return; }
+    if ((!smooth && this.scrolling) || this.manualScrolling || this.layoutPending || !this.visibleImagesReady()) { return; }
     if (!ReaderModes.isGallery(this.mode)) {
+      // Pause at an unloaded visible edge; don't roll blank pages past the reader.
+      if (smooth && !this.readyImages.has(ReaderModes.toActualIndex(this.mode, this.visibleLast, this.images.length))) {
+        return;
+      }
       const position = this.listScroller.currentOffset();
       const reversed = ReaderModes.isReversed(this.mode);
       const atEnd = reversed ? position.xOffset <= 0 : this.listScroller.isAtEnd();
       if (atEnd && !this.options.autoReadingAcrossChapters) { this.stopAutoRead('连续阅读已到末尾'); return; }
       if (atEnd && this.currentChapterIndex() + 1 >= this.chapterIds.length) { this.stopAutoRead('已到最后一章末页'); return; }
+      if (smooth && !atEnd) {
+        this.listScroller.scrollBy(0, this.options.autoScrollSpeed * elapsed / 1000);
+        return;
+      }
       this.turnReaderViewport(1);
       return;
     }
@@ -1028,12 +1087,14 @@ struct ReaderPage {
       return;
     }
     this.autoReading = true;
+    this.autoTouchDown = false;
+    this.autoSampleAt = Date.now();
     this.autoTrace = `reader-auto-${Date.now()}`;
     const interval = this.options.autoPageTurningInterval;
     const seconds = Number.isFinite(interval) ? Math.max(0.1, Math.min(10, interval)) : 5;
     Log.audit(this.autoTrace, '自动阅读开始', `间隔=${seconds}秒；后台/缩放/加载期间不翻页`);
     this.syncAutoKeepScreenOn();
-    const delay = Math.round(seconds * 1000);
+    const delay = this.smoothAutoScroll() ? 32 : Math.round(seconds * 1000);
     this.autoTimer = setInterval(() => { this.autoStep().catch((error: Object) => { this.stopAutoRead('自动滚动不可用'); }); }, delay);
   }
 
@@ -1060,6 +1121,7 @@ struct ReaderPage {
       this.options.splitDualPageInvert !== options.splitDualPageInvert ||
       this.options.readerSideMargin !== options.readerSideMargin || this.options.limitImageWidth !== options.limitImageWidth;
     this.options = options;
+    this.syncReaderStatus();
     this.mode = ReaderModes.normalize(options.readerMode);
     this.syncVolumeKeys();
     this.applyReaderBrightness();
@@ -1268,8 +1330,8 @@ struct ReaderPage {
     try { this.volumeKeys?.release(); } catch (error) { Log.warn('ReaderPage', 'volume key release failed'); }
   }
   private applyReaderBrightness(): void {
-    if (!this.options.readerBrightnessEnabled) { this.restoreBrightness(); return; }
-    const next = this.options.readerBrightness / 100;
+    if (this.sessionBrightness === undefined && !this.options.readerBrightnessEnabled) { this.restoreBrightness(); return; }
+    const next = this.sessionBrightness ?? this.options.readerBrightness / 100;
     this.brightnessTail = this.brightnessTail.then(async (): Promise<void> => {
       if (this.disposed || !this.visible) { return; }
       if (this.brightnessWindow === undefined) {
@@ -1286,13 +1348,8 @@ struct ReaderPage {
       !this.visible || this.disposed || this.leavingReader || this.loading || !this.progressReady || this.scrolling ||
       this.toolbarVisible || this.showChapters || this.showModeMenu || this.showSpeedMenu ||
       this.canvasDownLoad !== this.loadVersion || this.canvasDownGeneration !== this.zoomReset) { return; }
-    const action = ReaderClickZones.action((gesture.downX - this.viewportLeft) / this.viewportWidth,
-      (gesture.downY - this.viewportTop) / this.viewportHeight, true, ReaderModes.isReversed(this.mode),
-      this.options.reverseTapToTurnPages, this.zoneEdges);
-    if (action === 'none') { return; }
     this.cancelCanvasTap(); this.swipeFromTop = false; this.swipeFromBottom = false;
     this.stopAutoRead('长按阅读区域');
-    if (action !== 'menu') { this.touchedLease = undefined; this.zoneEditor = true; return; }
     const lease = this.imageDownTime === this.canvasDownTime ? this.touchedLease?.retain() : undefined;
     if (lease === undefined) { promptAction.showToast({ message: '请长按已加载的图片' }); return; }
     const page = this.touchedPage + 1;
@@ -1306,6 +1363,12 @@ struct ReaderPage {
     } catch (error) {
       if (!this.disposed && this.visible) { promptAction.showToast({ message: '图片未保存到相册' }); }
     } finally { this.albumBusy = false; }
+  }
+
+  private openZoneEditor(): void {
+    this.dismissReaderMenu();
+    this.stopAutoRead('调整点击区域');
+    this.zoneEditor = true;
   }
 
   private async saveZones(edges: number[]): Promise<void> {
@@ -1382,29 +1445,31 @@ struct ReaderPage {
   @Builder
   speedMenuOverlay() {
     Column({ space: 18 }) {
-      Text('自动翻页').fontSize(18).fontWeight(FontWeight.Bold).fontColor('#F1F4FA').width('100%')
-      Text(`每页停留 ${this.speedDraft.toFixed(1)} 秒`).fontSize(24).fontWeight(FontWeight.Medium)
+      Text(this.smoothAutoScroll() ? '自动滚动' : '自动翻页').fontSize(18).fontWeight(FontWeight.Bold).fontColor('#F1F4FA').width('100%')
+      Text(this.smoothAutoScroll() ? `${this.speedDraft} vp/秒` : `每页停留 ${this.speedDraft.toFixed(1)} 秒`)
+        .fontSize(24).fontWeight(FontWeight.Medium)
         .fontColor('#A9CDFF').width('100%').textAlign(TextAlign.Center)
-      Slider({ value: this.speedDraft, min: 0.1, max: 10, step: 0.1 })
+      Slider({ value: this.speedDraft, min: this.smoothAutoScroll() ? 10 : 0.1,
+        max: this.smoothAutoScroll() ? 1000 : 10, step: this.smoothAutoScroll() ? 10 : 0.1 })
         .width('100%').height(44).selectedColor('#087FF5').trackColor('#3A404D').blockColor('#FFFFFF')
         .onChange((value: number, mode: SliderChangeMode) => {
-          if (Number.isFinite(value)) { this.speedDraft = Math.round(Math.max(0.1, Math.min(10, value)) * 10) / 10; }
+          if (Number.isFinite(value)) { this.speedDraft = this.smoothAutoScroll() ? Math.round(value) : Math.round(value * 10) / 10; }
         })
       Row() {
-        Text('0.1s').fontSize(12).fontColor('#A7B1C1').layoutWeight(1)
-        Text('10s').fontSize(12).fontColor('#A7B1C1')
+        Text(this.smoothAutoScroll() ? '10 vp/秒' : '0.1 秒').fontSize(12).fontColor('#A7B1C1').layoutWeight(1)
+        Text(this.smoothAutoScroll() ? '1000 vp/秒' : '10 秒').fontSize(12).fontColor('#A7B1C1')
       }.width('100%')
-      Text('连续/瀑布模式每次前进一屏。图片未就绪、滚动或缩放时等待，避免跳过未显示内容。')
+      Text(this.smoothAutoScroll() ? '平滑滚动，遇到尚未加载的图片时暂停。' : '按设定的间隔前进一页或一屏。')
         .fontSize(12).fontColor('#A7B1C1').width('100%').lineHeight(19)
       Row({ space: 10 }) {
         Button('取消').height(44).layoutWeight(1).fontSize(14).fontColor('#F1F4FA')
           .backgroundColor('#2B3039').borderRadius(12).onClick(() => { this.showSpeedMenu = false; })
-        Button(this.autoReading ? '应用速度' : '开始翻页').height(44).layoutWeight(1).fontSize(14).fontColor('#FFFFFF')
+        Button(this.autoReading ? '应用速度' : this.smoothAutoScroll() ? '开始滚动' : '开始翻页').height(44).layoutWeight(1).fontSize(14).fontColor('#FFFFFF')
           .backgroundColor('#087FF5').borderRadius(12).enabled(this.progressReady && !this.loading)
           .onClick(() => { this.selectAutoSpeed(this.speedDraft); })
       }.width('100%')
       if (this.autoReading) {
-        Button('停止自动翻页').height(44).width('100%').fontSize(14).fontColor('#FFC6C6')
+        Button('停止自动阅读').height(44).width('100%').fontSize(14).fontColor('#FFC6C6')
           .backgroundColor('#452B31').borderRadius(12).onClick(() => { this.stopAutoRead('用户停止自动翻页'); this.dismissReaderMenu(); })
       }
     }.width('86%').constraintSize({ maxWidth: 440 }).padding(20).backgroundColor('#F2191D24')
@@ -1461,8 +1526,6 @@ struct ReaderPage {
   bottomBar() {
     Scroll() {
       Column({ space: 12 }) {
-        Row().width(36).height(4).borderRadius(2).backgroundColor('#69717F').alignSelf(ItemAlign.Center)
-
         // Top Row: [返回] | Title & Chapter | [详情]
         Row({ space: 10 }) {
           Button('返回').height(44).fontSize(13).fontColor('#F1F4FA').backgroundColor('#2B3039')
@@ -1496,7 +1559,8 @@ struct ReaderPage {
         Row({ space: 8 }) {
           Button('设置').height(44).fontSize(13).fontColor('#F2F3F5').backgroundColor('#2B3039').borderRadius(14).layoutWeight(1)
             .enabled(!this.settingsSaving).onClick(() => { this.dismissReaderMenu(); this.openReaderSettings(); })
-          Button(this.autoReading ? `自动 (${this.options.autoPageTurningInterval}s)` : '自动翻页')
+          Button(this.smoothAutoScroll() ? (this.autoReading ? '滚动中' : '自动滚动') :
+            this.autoReading ? `自动 (${this.options.autoPageTurningInterval}s)` : '自动翻页')
             .height(44).fontSize(13).fontColor(this.autoReading ? '#A9CDFF' : '#F2F3F5')
             .backgroundColor(this.autoReading ? '#29394E' : '#2B3039').borderRadius(14).layoutWeight(1)
             .enabled(!this.loading && this.progressReady).onClick(() => {
@@ -1514,6 +1578,7 @@ struct ReaderPage {
           Text('页码').fontSize(12).fontColor('#A7B1C1')
           Slider({
             value: this.pageSlider,
+            reverse: ReaderModes.isReversed(this.mode),
             min: 1,
             max: Math.max(1, this.images.length),
             step: 1
@@ -1536,12 +1601,16 @@ struct ReaderPage {
             .fontSize(12).fontColor('#C4D9FA').width(46).textAlign(TextAlign.End)
         }.width('100%').padding({ left: 4, right: 4, top: 4 })
 
-        // Bottom Row: Brightness Slider
+        Row() {
+          Button('调整点击区域').height(44).fontSize(13).fontColor('#C4D9FA')
+            .backgroundColor('#2B3039').onClick(() => { this.openZoneEditor(); })
+        }.width('100%')
+
         Row({ space: 10 }) {
           Text('亮度').fontSize(12).fontColor('#A7B1C1')
           Slider({
-            value: this.readerBrightness < 0 ? 50 : Math.round(this.readerBrightness * 100),
-            min: 10,
+            value: this.readerBrightness < 0 ? 19 : Math.round(this.readerBrightness * 100),
+            min: 19,
             max: 100,
             step: 1
           })
@@ -1584,6 +1653,7 @@ struct ReaderPage {
         },
         zoomReset: zoomGeneration,
         priority: display >= this.priorityFirst && display <= this.priorityLast,
+        animatePage: this.visible && !this.leavingReader && !this.zoneEditor,
         onZoomChanged: (value: boolean) => { this.onImageZoom(actual, zoomGeneration, value); },
         onReadyChanged: (value: boolean) => { this.onImageReady(actual, generation, value); },
         naturalHeight: this.isVerticalFlow(),
@@ -1615,7 +1685,7 @@ struct ReaderPage {
   @Builder
   continuousList() {
     List({
-      space: 4,
+      space: ReaderModes.isWaterfall(this.mode) ? 0 : 4,
       scroller: this.listScroller,
       initialIndex: this.initialListIndex
     }) {
@@ -1643,7 +1713,15 @@ struct ReaderPage {
       this.releaseRestoreOnTouch(event);
     })
     .onScrollStart(() => { this.scrolling = true; this.lastUserScrollAt = Date.now(); if (!this.autoReading) { this.cancelCanvasTap(); } })
-    .onScrollStop(() => { this.scrolling = false; this.lastUserScrollAt = Date.now(); this.scheduleIdlePrefetch(); })
+    .onWillScroll((_offset: number, _state: ScrollState, source: ScrollSource): void => {
+      if (source === ScrollSource.DRAG || source === ScrollSource.FLING || source === ScrollSource.OTHER_USER_INPUT) {
+        this.manualScrolling = true;
+      }
+    })
+    .onScrollStop(() => {
+      this.scrolling = false; this.manualScrolling = false;
+      this.lastUserScrollAt = Date.now(); this.scheduleIdlePrefetch();
+    })
     .onScrollIndex((first: number, last: number) => {
       this.visibleFirst = first;
       this.visibleLast = last;
@@ -1672,6 +1750,7 @@ struct ReaderPage {
         },
         zoomReset: zoomGeneration,
         priority: this.sourceToDisplay(actual) === this.sourceToDisplay(this.currentPage),
+        animatePage: this.visible && !this.leavingReader && !this.zoneEditor,
         onZoomChanged: (value: boolean) => { this.onImageZoom(actual, zoomGeneration, value); },
         onReadyChanged: (value: boolean) => { this.onImageReady(actual, generation, value); },
         decodeMaxWidth: this.imageDecodeWidth(),
@@ -1738,12 +1817,12 @@ struct ReaderPage {
       // geometry, keys, data source, renderGeneration or image request identity.
       Column() {
         if (this.loading && !(this.chapterTransition && this.images.length > 0)) {
-          LoadingView({ message: '正在加载章节…' }).layoutWeight(1).backgroundColor('#F5F5F5')
+          LoadingView({ message: '正在加载章节…', dark: true }).layoutWeight(1).backgroundColor('#24272E')
         } else if (this.error.length > 0) {
-          ErrorView({ message: this.error, onRetry: () => { this.retryReaderContent(); } })
-            .layoutWeight(1).backgroundColor('#F5F5F5')
+          ErrorView({ message: this.error, dark: true, onRetry: () => { this.retryReaderContent(); } })
+            .layoutWeight(1).backgroundColor('#24272E')
         } else if (this.images.length === 0) {
-          ErrorView({ message: '该章节没有图片' }).layoutWeight(1).backgroundColor('#F5F5F5')
+          ErrorView({ message: '该章节没有图片', dark: true }).layoutWeight(1).backgroundColor('#24272E')
         } else if (ReaderModes.isGallery(this.mode)) {
           this.gallerySwiper()
         } else {
@@ -1756,6 +1835,20 @@ struct ReaderPage {
         .onTouch((event: TouchEvent) => { this.onReaderSurfaceTouch(event); })
         .parallelGesture(LongPressGesture({ repeat: false, duration: 500 })
           .onAction((event: GestureEvent) => { this.holdZone(event); }))
+      if (!this.toolbarVisible && !this.showChapters && !this.zoneEditor && !this.showModeMenu && !this.showSpeedMenu &&
+        this.progressReady && (this.options.showPageNumberInReader || this.options.enableClockAndBatteryInfoInReader)) {
+        Row() {
+          if (this.options.enableClockAndBatteryInfoInReader) {
+            Text(this.statusTime).fontSize(11).fontColor(Color.White).padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .backgroundColor('#BB16181C').borderRadius(8)
+          }
+          Blank()
+          if (this.options.showPageNumberInReader) {
+            Text(this.pageCounter()).fontSize(11).fontColor(Color.White).padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .backgroundColor('#BB16181C').borderRadius(8)
+          }
+        }.width('100%').padding({ left: 16, right: 16, bottom: 12 }).hitTestBehavior(HitTestMode.None)
+      }
       if (this.zoneEditor) {
         ReaderZoneEditor({ edges: this.zoneEdges, rtl: ReaderModes.isReversed(this.mode),
           reverse: this.options.reverseTapToTurnPages, onDone: (edges: number[]) => this.saveZones(edges),

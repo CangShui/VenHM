@@ -54,14 +54,30 @@ async function test(name,fn){await fn();count++;fs.appendFileSync(log,`[响应�
     const p=page();p.toggleAutoRead();await p.autoStep();
     assert.equal(p.currentPage,1);assert.equal(p.autoReading,true);p.stopAutoRead('test');
   });
-  await test('all seven modes use seconds-based 100ms to 10s delays with finite fallback and clamping',async()=>{
+  await test('stepped mode uses seconds-based 100ms to 10s delays with finite fallback and clamping',async()=>{
     const modes=['galleryRightToLeft','galleryLeftToRight','galleryTopToBottom','waterfallTopToBottom',
       'continuousTopToBottom','continuousLeftToRight','continuousRightToLeft'];
     for(const mode of modes) for(const [interval,delay] of [[0.1,100],[1.7,1700],[10,10000],[0,100],[50,10000],[NaN,5000]]) {
-      const p=page();p.mode=mode;p.options.autoPageTurningInterval=interval;p.toggleAutoRead();
+      const p=page();p.mode=mode;p.options.autoPageTurningInterval=interval;p.options.autoScrollStyle='stepped';p.toggleAutoRead();
       assert.equal(p.autoReading,true,mode);assert.equal(timerDelays.at(-1),delay,mode);
       p.stopAutoRead('fixture');await p.keepScreenTail;
     }
+  });
+  await test('smooth vertical reading advances by speed and waits for fingers, fling and the next visible image',async()=>{
+    const p=page();p.mode='waterfallTopToBottom';p.options.autoScrollSpeed=100;p.rebuildPresentation();
+    p.onImageReady(0,p.renderGeneration,true);p.visibleLast=1;
+    p.toggleAutoRead();assert.equal(timerDelays.at(-1),32);
+    await p.keepScreenTail;
+    controls.length=0;await p.autoStep();assert.equal(controls.length,0,'unloaded next visible page pauses');
+    p.onImageReady(1,p.renderGeneration,true);
+    for(const blocker of ['autoTouchDown','manualScrolling','loading','toolbarVisible','zoomed']){
+      p[blocker]=true;await p.autoStep();p[blocker]=false;assert.equal(controls.length,0,blocker);
+    }
+    p.autoSampleAt=Date.now()-40;await p.autoStep();
+    assert.equal(controls[0][0],'scrollBy');assert.equal(controls[0][1],0);
+    assert.ok(controls[0][2]>=4 && controls[0][2]<=6.4);
+    assert.equal(p.currentPage,0,'layout, not timer, sets the persisted page index');
+    p.stopAutoRead('fixture');
   });
   await test('continuous turns scroll exactly one viewport in the correct axis/direction without inventing a page',async()=>{
     for(const [mode,x,y] of [['waterfallTopToBottom',0,900],['continuousTopToBottom',0,900],

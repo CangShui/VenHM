@@ -16,6 +16,7 @@ export class DownloadTask {
   sourceKey: string = '';
   comicId: string = '';
   title: string = '';
+  cover: string = '';
   status: string = 'paused';
   chapterIds: string[] = [];
   chapterTitles: string[] = [];
@@ -244,6 +245,7 @@ export class DownloadQueue {
         task.sourceKey = typeof value['sourceKey'] === 'string' ? value['sourceKey'] as string : '';
         task.comicId = typeof value['comicId'] === 'string' ? value['comicId'] as string : '';
         task.title = typeof value['title'] === 'string' ? value['title'] as string : '';
+        task.cover = typeof value['cover'] === 'string' ? value['cover'] as string : '';
         task.chapterIds = Array.isArray(value['chapterIds']) ? value['chapterIds'] as string[] : [];
         task.chapterTitles = Array.isArray(value['chapterTitles']) ? value['chapterTitles'] as string[] : [];
         task.chapter = typeof value['chapter'] === 'number' ? value['chapter'] as number : 0;
@@ -387,6 +389,7 @@ export class DownloadQueue {
     task.sourceKey = sourceKey;
     task.comicId = comicId;
     task.title = details.title;
+    task.cover = details.cover;
     task.chapterIds = details.chapters !== undefined && details.chapters.length > 0 ? details.chapters.ids : [''];
     task.chapterTitles = details.chapters !== undefined && details.chapters.length > 0 ? details.chapters.titles : ['正文'];
     if (!DownloadQueue.validTask(task)) { throw new Error('章节信息无效，未创建下载目录'); }

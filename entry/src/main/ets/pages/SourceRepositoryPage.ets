@@ -114,7 +114,7 @@ struct SourceRepositoryPage {
             Column({ space: 8 }) {
               Text(`共 ${this.entries.length} 个源`).fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink)
               if (this.skippedCount > 0) {
-                Text(`已跳过 ${this.skippedCount} 个无效条目`).fontSize(12).fontColor('#D69A2D')
+                Text(`已跳过 ${this.skippedCount} 个无效条目`).fontSize(12).fontColor(UiTheme.warmInk)
               }
               Text(this.repositoryUrl).fontSize(12).fontColor(UiTheme.muted).lineHeight(18).maxLines(2)
             }.alignItems(HorizontalAlign.Start).width('100%').padding(20)
@@ -139,7 +139,7 @@ struct SourceRepositoryPage {
                   if (this.isInstalled(entry.key)) {
                     Text('已安装').fontSize(13).fontColor(UiTheme.success).padding({ top: 12, bottom: 12 })
                   } else if (this.installingKey === entry.key) {
-                    Text('安装中…').fontSize(13).fontColor('#D69A2D').padding({ top: 12, bottom: 12 })
+                    Text('安装中…').fontSize(13).fontColor(UiTheme.warmInk).padding({ top: 12, bottom: 12 })
                   } else {
                     Button('安装').attributeModifier(UiStyles.primary).onClick(() => {
                       this.install(entry);

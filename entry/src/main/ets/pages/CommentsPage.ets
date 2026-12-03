@@ -91,9 +91,9 @@ struct CommentsPage {
   }
 
   build() {
-    Scroll() {
-      Column() {
-        UiPageHeader({ title: this.params.replyTo === undefined ? '评论' : '回复', subtitle: this.params.title, onBack: () => { router.back(); } })
+    Column() {
+      UiPageHeader({ title: this.params.replyTo === undefined ? '评论' : '回复', subtitle: this.params.title, onBack: () => { router.back(); } })
+      Scroll() {
         Column({ space: 16 }) {
         Button('刷新').attributeModifier(UiStyles.secondary).enabled(!this.loading && !this.writing)
           .onClick(() => { if (this.initialized) { this.loadMore(true); } else { this.initialize(); } })
@@ -146,20 +146,17 @@ struct CommentsPage {
           Button(this.ended ? '没有更多评论' : '加载更多').attributeModifier(UiStyles.secondary)
             .enabled(!this.loading && !this.writing && !this.ended).onClick(() => { this.loadMore(); })
         }.width('100%').padding(20)
-        if (this.canSend) {
-          Column({ space: 12 }) {
-            Row({ space: 10 }) {
-              UiIcon({ name: 'message', iconSize: 21, color: UiTheme.accent })
-              Text(this.params.replyTo === undefined ? '写评论' : '写回复').fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink)
-            }.width('100%')
-            TextArea({ placeholder: this.params.replyTo === undefined ? '写评论（点击发送才提交）' : '写回复（点击发送才提交）', text: this.draft })
-              .width('100%').height(108).fontSize(14).backgroundColor(UiTheme.page).borderRadius(16).onChange((value: string) => { this.draft = value; })
-            Button(this.writing ? '提交中…' : '发送').attributeModifier(UiStyles.primary)
-              .enabled(!this.writing && !this.loading && this.draft.trim().length > 0).onClick(() => { this.send(); })
-          }.width('100%').padding(20).alignItems(HorizontalAlign.Start).backgroundColor(UiTheme.surface).borderRadius(UiTheme.cardRadius)
-        }
-      }.width('100%').padding({ left: UiTheme.gutter, right: UiTheme.gutter, bottom: UiTheme.bottomInset }).alignItems(HorizontalAlign.Start)
-      }.width('100%').alignItems(HorizontalAlign.Start)
-    }.width('100%').height('100%').scrollBar(BarState.Off).backgroundColor(UiTheme.page)
+        }.width('100%').padding({ left: UiTheme.gutter, right: UiTheme.gutter, bottom: 16 }).alignItems(HorizontalAlign.Start)
+      }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
+      if (this.canSend) {
+        Row({ space: 8 }) {
+          TextArea({ placeholder: this.params.replyTo === undefined ? '写评论…' : '写回复…', text: this.draft })
+            .layoutWeight(1).height(54).fontSize(15).backgroundColor(UiTheme.page).borderRadius(12)
+            .onChange((value: string) => { this.draft = value; })
+          Button(this.writing ? '发送中…' : '发送').attributeModifier(UiStyles.primary)
+            .enabled(!this.writing && !this.loading && this.draft.trim().length > 0).onClick(() => { this.send(); })
+        }.width('100%').padding({ left: 16, right: 16, top: 8, bottom: 10 }).backgroundColor(UiTheme.surface)
+      }
+    }.width('100%').height('100%').backgroundColor(UiTheme.page)
   }
 }

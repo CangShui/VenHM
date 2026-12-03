@@ -16,7 +16,7 @@ function load(file, name, scope = {}, cut) {
     if (start >= 0 && end > start) code = code.slice(0, start) + code.slice(end);
   }
   if (cut) code = code.slice(0, code.indexOf(cut)) + '}';
-  code = code.replace(/@Entry\s*|@Component\s*|@State\s*/g, '').replace(`struct ${name}`, `class ${name}`);
+  code = code.replace(/@Entry\s*|@Component\s*|@State\s*|@Prop\s*|@Watch\('[^']+'\)\s*/g, '').replace(`struct ${name}`, `class ${name}`);
   const ctx = vm.createContext({ Log: { audit }, ...scope });
   const diagnostic = name === 'SourceFailure' ? '' : clean(read('entry/src/main/ets/features/SourceFailure.ets'));
   // The details page now imports media/share modules that this tag/category
