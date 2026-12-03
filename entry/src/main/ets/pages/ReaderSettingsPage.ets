@@ -177,7 +177,7 @@ struct ReaderSettingsPage {
           Column() {
             this.switchOption('点击区域翻页', 'enableTapToTurnPages', this.options.enableTapToTurnPages)
             this.switchOption('反转点击翻页方向', 'reverseTapToTurnPages', this.options.reverseTapToTurnPages)
-            Text('正文按整个阅读窗口分成九宫格（各占三分之一），不按单张图片重复分区。默认：')
+            Text('正文点击区域使用九宫格，默认等分整个阅读窗口：')
               .fontSize(12).fontColor(UiTheme.secondary).lineHeight(20).width('100%')
             Text('上排 上一页 · 上一页 · 下一页\n中排 上一页 · 菜单 · 下一页\n下排 上一页 · 下一页 · 下一页')
               .fontSize(12).fontColor(UiTheme.ink).lineHeight(20).width('100%')
@@ -185,11 +185,7 @@ struct ReaderSettingsPage {
               .fontSize(12).fontColor(UiTheme.secondary).lineHeight(20).width('100%')
             this.switchOption('双击缩放（不关闭pinch/pan）', 'enableDoubleTapToZoom', this.options.enableDoubleTapToZoom)
             this.switchOption('画廊跳页动画', 'enablePageAnimation', this.options.enablePageAnimation)
-            this.choiceOption('长按图片', 'longPressAction', this.options.longPressAction,
-              ['zoom', 'autoReading', 'menu', 'none'], ['按住2倍缩放', '开始/暂停自动阅读', '图片操作菜单', '不操作'])
-            this.choiceOption('长按缩放锚点', 'longPressZoomPosition', this.options.longPressZoomPosition,
-              ['press', 'center'], ['按下位置', '图片中心'])
-            Text('长按缩放松手即恢复；双击缩放、双指缩放和放大拖动保留。长按菜单仅提供阅读设置与自动翻页速度。')
+            Text('长按翻页区可拖动四条边界，点「完成」保存布局。轻点中间区域呼出底栏，长按则将按住的图片保存到系统相册。双击和双指缩放仍可用。')
               .fontSize(12).fontColor(UiTheme.secondary).lineHeight(20).width('100%')
             this.switchOption('音量键翻页（仅阅读器前台）', 'enableTurnPageByVolumeKey', this.options.enableTurnPageByVolumeKey)
             Text('仅在章节已加载、阅读器显示时注册系统按键消费；关闭/离开立即释放。上键上一页、下键下一页。不修改设备音量，不使用音量变化轮询。设备不支持时阅读器会提示。')
@@ -214,7 +210,7 @@ struct ReaderSettingsPage {
 
           UiSectionHeading({ title: '原版设置支持范围' })
           Column({ space: 10 }) {
-            Text('已绑定：模式/分屏/拆宽图/边距/宽度、点击与动画、双击与长按、自动翻页与纵向滚动、亮度、音量键、页码、时间电量；全局/设备/漫画分层保存。')
+            Text('模式、分屏、点击翻页和动画等设置按全局、设备或漫画保存。正文里拖动调整的点击区域在本机所有漫画间共用。')
               .fontSize(12).fontColor(UiTheme.secondary).lineHeight(20).width('100%')
             Text('未移植（不提供无效开关）：自动版式检测与按版式模式、墨水屏硬件刷新、鼠标滚轮倍率、系统状态栏、预加载数量、自定义图片处理、章节评论/章末评论、快捷双击或滑动收藏。预加载继续使用单邻居懒加载窗口。')
               .fontSize(12).fontColor(UiTheme.secondary).lineHeight(20).width('100%')

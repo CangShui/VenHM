@@ -8,7 +8,7 @@ import { ImageRequests } from '../source/ImageRequests';
 import { ImageRequestConfig } from '../source/ComicSource';
 import { ReaderImageLayout } from '../features/ReaderImageLayout';
 import { ReaderTapPolicy } from '../features/ReaderTapPolicy';
-import { ImageLoadQueue, ImageLoadTicket } from '../network/ImageLoadQueue';
+import { ImageLoadQueue, ImageLoadTicket, logicalImageIdentity } from '../network/ImageLoadQueue';
 
 /** Resolved request for one image (url possibly rewritten by the source). */
 class ImageRequest {
@@ -61,6 +61,7 @@ export struct AsyncComicImage {
   onReadyChanged?: (ready: boolean) => void;
   /** The reader owns a separate window-wide single-tap dispatcher. */
   onReaderDoubleTap?: () => void;
+  onReaderImageDown?: (lease: ImageLease | undefined, time: number) => void;
   @Prop @Watch('cancelSingleTap') singleTapEnabled: boolean = false;
   /** Fraction within this untransformed image viewport, not global/device pixels. */
   onSingleTap?: (normalizedX: number, globalY?: number) => void;
@@ -112,6 +113,14 @@ export struct AsyncComicImage {
   }
   @State pixelMap: image.PixelMap | undefined = undefined;
   @State failed: boolean = false;
+  @State downloadPercent: number = 0;
+  @State bytesPerSecond: number = 0;
+
+  private speedLabel(): string {
+    const rate = this.bytesPerSecond;
+    return rate >= 1048576 ? `${(rate / 1048576).toFixed(1)} MB/s` :
+      rate >= 1024 ? `${(rate / 1024).toFixed(1)} KB/s` : `${rate} B/s`;
+  }
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -132,8 +141,7 @@ export struct AsyncComicImage {
   private identity(): string {
     // Only request inputs belong here. Layout/zoom/readiness must never refetch.
     // Length-prefixing avoids collisions without logging URLs or source data.
-    return [this.url, this.sourceKey, this.comicId, this.epId, this.thumbnail ? '1' : '0']
-      .map((part: string): string => `${part.length}:${part}`).join('');
+    return logicalImageIdentity(this.url, this.sourceKey, this.comicId, this.epId, this.thumbnail);
   }
 
   private notifyReady(ready: boolean): void {
@@ -226,75 +234,143 @@ export struct AsyncComicImage {
     this.requestIdentity = identity;
     this.cancelSingleTap();
     const version = ++this.requestVersion;
-    this.pixelMap = undefined;
-    this.notifyReady(false);
-    this.releaseOwned();
+    this.downloadPercent = 0;
+    this.bytesPerSecond = 0;
     this.decodedRatio = Number.isFinite(this.initialRatio) && this.initialRatio > 0 ? this.initialRatio : 2 / 3;
-    const thumbnail = this.thumbnail;
-    const trace = ImageRequest.uniqueTrace();
-    let received: ImageLease | undefined = undefined;
     if (this.url.length === 0) {
+      this.pixelMap = undefined;
+      this.notifyReady(false);
+      this.releaseOwned();
       this.failed = true;
       return;
     }
+    // Fast path 0: synchronous memory-lease hit when scrolling back to a page
+    // already decoded in this session. Zero queue wait, zero hook, no spinner flash.
+    if (typeof ImageLoader.acquireMemoryLogical === 'function') {
+      const memoryHit = ImageLoader.acquireMemoryLogical(
+        identity, 'image-mem-fast', this.decodeMaxWidth, this.decodeMaxHeight);
+      if (memoryHit !== undefined) {
+        if (!this.naturalHeight || ReaderImageLayout.validSize(memoryHit.width, memoryHit.height)) {
+          this.releaseOwned();
+          this.failed = false;
+          if (this.naturalHeight) {
+            this.decodedRatio = memoryHit.width / memoryHit.height;
+            this.onRatioKnown?.(this.decodedRatio);
+          }
+          this.pixelMap = memoryHit.pixelMap;
+          this.ownedLease = memoryHit;
+          this.notifyReady(true);
+          return;
+        }
+        memoryHit.release();
+      }
+    }
+    this.pixelMap = undefined;
+    this.notifyReady(false);
+    this.releaseOwned();
+    const thumbnail = this.thumbnail;
+    const trace = ImageRequest.uniqueTrace();
+    let received: ImageLease | undefined = undefined;
     this.failed = false;
+    const isCurrent = (): boolean => !(this.disposed || version !== this.requestVersion || identity !== this.identity());
+    const commitLease = async (lease: ImageLease): Promise<void> => {
+      received = lease;
+      const value = lease.pixelMap;
+      // A decoded transform is settled: retirement releases its PixelMap but
+      // must not cancel a completed trace (or poison a later cache consumer).
+      if (this.ownedTrace === trace) { this.ownedTrace = ''; }
+      if (!isCurrent()) {
+        received = undefined;
+        lease.release();
+        return;
+      }
+      if (this.naturalHeight) {
+        let width = lease.width;
+        let height = lease.height;
+        if (!ReaderImageLayout.validSize(width, height)) {
+          const info = await value.getImageInfo();
+          if (!isCurrent()) {
+            received = undefined;
+            lease.release();
+            return;
+          }
+          width = info.size.width;
+          height = info.size.height;
+        }
+        if (!ReaderImageLayout.validSize(width, height)) { throw new Error('阅读图片尺寸无效'); }
+        this.decodedRatio = width / height;
+        this.onRatioKnown?.(this.decodedRatio);
+      }
+      this.pixelMap = value;
+      this.ownedLease = lease;
+      this.notifyReady(true);
+    };
+    const handleFailure = (): void => {
+      if (this.ownedTrace === trace) { this.ownedTrace = ''; }
+      // A late lease that lost the race must be retired exactly once; the
+      // loader keeps the decoded map alive for whichever consumer won.
+      if (received !== undefined) {
+        const uncommitted = received;
+        received = undefined;
+        uncommitted.release();
+      }
+      if (!isCurrent()) { return; }
+      Log.warn('AsyncComicImage', 'load failed; request data omitted');
+      this.pixelMap = undefined;
+      this.failed = true;
+      this.notifyReady(false);
+    };
+
+    // Fast path 1: page is already on local disk (e.g. scrolled far past the
+    // memory budget). Decode straight from disk without waiting on slow HTTP
+    // slots or re-running dynamic onImageLoad network hooks.
+    if (typeof ImageLoader.hasDiskLogical === 'function' &&
+      typeof ImageLoader.acquireDiskLogical === 'function' &&
+      ImageLoader.hasDiskLogical(identity)) {
+      this.ownedTrace = trace;
+      ImageLoader.acquireDiskLogical(identity, trace, isCurrent, this.decodeMaxWidth, this.decodeMaxHeight)
+        .then(async (diskLease: ImageLease | undefined): Promise<void> => {
+          if (diskLease !== undefined) {
+            await commitLease(diskLease);
+            return;
+          }
+          if (this.ownedTrace === trace) { this.ownedTrace = ''; }
+          if (!isCurrent()) { return; }
+          this.startQueuedNetworkLoad(version, identity, thumbnail, trace, isCurrent, commitLease, handleFailure);
+        })
+        .catch((): void => { handleFailure(); });
+      return;
+    }
+
+    this.startQueuedNetworkLoad(version, identity, thumbnail, trace, isCurrent, commitLease, handleFailure);
+  }
+
+  private startQueuedNetworkLoad(version: number, identity: string, thumbnail: boolean, trace: string,
+    isCurrent: () => boolean, commitLease: (lease: ImageLease) => Promise<void>,
+    handleFailure: () => void): void {
     const ticket = ImageLoadQueue.enqueue(trace, this.priority);
     this.loadTicket = ticket;
     ticket.ready.then(() => {
-      if (ticket.cancelled || this.disposed || version !== this.requestVersion || identity !== this.identity()) {
+      if (ticket.cancelled || !isCurrent()) {
         throw new Error('STALE_IMAGE_REQUEST');
       }
       return this.resolveRequest(this.url, this.sourceKey, this.comicId, this.epId, thumbnail, trace);
     })
       .then((request: ImageRequest) => {
-        if (this.disposed || version !== this.requestVersion || identity !== this.identity()) { throw new Error('STALE_IMAGE_REQUEST'); }
+        if (!isCurrent()) { throw new Error('STALE_IMAGE_REQUEST'); }
         this.ownedTrace = trace;
         this.lastConfig = request.config;
         return ImageLoader.acquireRequest(request.config, trace,
-          (): boolean => !this.disposed && version === this.requestVersion && identity === this.identity(),
-          thumbnail, this.priority, this.decodeMaxWidth, this.decodeMaxHeight);
+          isCurrent, thumbnail, this.priority, this.decodeMaxWidth, this.decodeMaxHeight, identity,
+          (percent: number, bytesPerSecond: number): void => {
+            if (!isCurrent()) { return; }
+            if (percent !== this.downloadPercent) { this.downloadPercent = percent; }
+            if (bytesPerSecond !== this.bytesPerSecond) { this.bytesPerSecond = bytesPerSecond; }
+          });
       })
-      .then(async (lease: ImageLease) => {
-        received = lease;
-        const value = lease.pixelMap;
-        // A decoded transform is settled: retirement releases its PixelMap but
-        // must not cancel a completed trace (or poison a later cache consumer).
-        if (this.ownedTrace === trace) { this.ownedTrace = ''; }
-        if (this.disposed || version !== this.requestVersion || identity !== this.identity()) {
-          received = undefined;
-          lease.release();
-          return;
-        }
-        if (this.naturalHeight) {
-          const info = await value.getImageInfo();
-          if (this.disposed || version !== this.requestVersion || identity !== this.identity()) {
-            received = undefined;
-          lease.release();
-            return;
-          }
-          if (!ReaderImageLayout.validSize(info.size.width, info.size.height)) { throw new Error('阅读图片尺寸无效'); }
-          this.decodedRatio = info.size.width / info.size.height;
-          this.onRatioKnown?.(this.decodedRatio);
-        }
-        this.pixelMap = value;
-        this.ownedLease = lease;
-        this.notifyReady(true);
-      })
-      .catch((error: Object) => {
-        if (this.ownedTrace === trace) { this.ownedTrace = ''; }
-        // A late lease that lost the race must be retired exactly once; the
-        // loader keeps the decoded map alive for whichever consumer won.
-        if (received !== undefined) {
-          const uncommitted = received;
-          received = undefined;
-          uncommitted.release();
-        }
-        if (this.disposed || version !== this.requestVersion || identity !== this.identity()) { return; }
-        Log.warn('AsyncComicImage', 'load failed; request data omitted');
-        this.pixelMap = undefined;
-        this.failed = true;
-        this.notifyReady(false);
-      }).finally((): void => {
+      .then(commitLease)
+      .catch((): void => { handleFailure(); })
+      .finally((): void => {
         ImageLoadQueue.finish(ticket);
         if (this.loadTicket === ticket) { this.loadTicket = undefined; }
       });
@@ -317,6 +393,7 @@ export struct AsyncComicImage {
 
   private trackTapTouch(event: TouchEvent): void {
     if (event.type === TouchType.Down) {
+      this.onReaderImageDown?.(event.touches.length === 1 ? this.ownedLease : undefined, event.timestamp);
       // A second contact/tap also invalidates the first delayed single.
       this.cancelSingleTap();
       this.touchMoved = event.touches.length !== 1;
@@ -400,10 +477,15 @@ export struct AsyncComicImage {
                 .onClick(() => { this.retryImage(); })
             }
           } else {
-            LoadingProgress()
-              .width(24)
-              .height(24)
-              .color('#AAAAAA')
+            Stack({ alignContent: Alignment.Center }) {
+              Progress({ value: Math.max(0, this.downloadPercent), total: 100, type: ProgressType.Ring })
+                .style({ strokeWidth: 4, status: this.downloadPercent < 0 ? ProgressStatus.LOADING : ProgressStatus.PROGRESSING })
+                .width('100%').height('100%').color(UiTheme.accent).backgroundColor('#DADFE6')
+              if (this.downloadPercent >= 0) {
+                Text(`${this.downloadPercent}`).fontSize(12).fontWeight(FontWeight.Medium).fontColor('#333333')
+              }
+            }.width(36).height(36)
+            Text(this.speedLabel()).margin({ top: 6 }).fontSize(12).fontColor('#555555')
           }
         }
         .justifyContent(FlexAlign.Center)
@@ -484,7 +566,9 @@ export struct ComicCell {
         AsyncComicImage({
           url: this.coverUrl,
           sourceKey: this.sourceKey,
-          comicId: this.comicId
+          comicId: this.comicId,
+          decodeMaxWidth: 540,
+          decodeMaxHeight: 760
         })
       }
       .width('100%')

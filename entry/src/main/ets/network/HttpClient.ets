@@ -25,8 +25,12 @@ export class HttpResponse {
   }
 }
 
+/** -1 means bytes are arriving but the server hasn't supplied the total. */
+export type ImageTransferProgress = (percent: number, bytesPerSecond: number) => void;
+
 export class HttpRequestOptions {
   cancellation?: RequestCancellation;
+  onImageProgress?: ImageTransferProgress;
   traceId: string = '';
   headers: Map<string, string> = new Map<string, string>();
   /** Send a JSON body and set Content-Type accordingly. */
@@ -47,6 +51,12 @@ export class HttpRequestOptions {
   sdkHandlesContentEncoding: boolean = true;
   /** Explicit public diagnostics only: neither send nor persist Cookie jar state. */
   useCookieJar: boolean = true;
+}
+
+interface HttpPayload {
+  responseCode: number;
+  header: Object;
+  result: string | Object | ArrayBuffer;
 }
 
 /**
@@ -211,7 +221,9 @@ export class HttpClient {
       }
       Log.audit(options.traceId, 'HTTP正文适配', `带正文=${requestOptions.extraData !== undefined}；空正文不传SDK extraData；二进制子视图精确复制`);
 
-      const response = await request.request(url, requestOptions);
+      const response: HttpPayload = options.onImageProgress !== undefined ?
+        await HttpClient.receiveImage(request, url, requestOptions, options) :
+        await request.request(url, requestOptions);
       if (options.cancellation?.cancelled) { throw new Error('IMAGE_REQUEST_CANCELLED'); }
       // Preserve the raw Set-Cookie shape before recordToHeaders flattens
       // string[] values; even a 401 response can establish login cookies.
@@ -255,6 +267,76 @@ export class HttpClient {
     }
   }
 
+  /** NetStack delivers progress and body chunks only on the streaming API. */
+  private static async receiveImage(request: http.HttpRequest, url: string, wire: http.HttpRequestOptions,
+    options: HttpRequestOptions): Promise<HttpPayload> {
+    let header: Record<string, Object> = {};
+    const chunks: ArrayBuffer[] = [];
+    let size = 0;
+    let contentLength = 0;
+    let wirePercent = -1;
+    const started = Date.now();
+    let sampledAt = started;
+    let sampledBytes = 0;
+    let lastPercent = 0;
+    let lastSpeed = 0;
+    options.onImageProgress?.(0, 0);
+    request.on('headersReceive', (value: Object): void => {
+      header = value as Record<string, Object>;
+      const fields = recordToHeaders(value);
+      const encoding = HttpClient.headerValue(fields, 'content-encoding').toLowerCase();
+      // Only an unencoded Content-Length is comparable with the delivered body chunks.
+      contentLength = !encoding || encoding === 'identity' ? Number(HttpClient.headerValue(fields, 'content-length')) : 0;
+    });
+    request.on('dataReceiveProgress', (info: http.DataReceiveProgressInfo): void => {
+      if (info.totalSize > 0 && info.receiveSize >= 0) {
+        wirePercent = Math.min(99, Math.floor(100 * info.receiveSize / info.totalSize));
+      }
+    });
+    let subscription = 0;
+    const end = new Promise<void>((resolve, reject) => {
+      subscription = options.cancellation?.subscribe(() => reject(new Error('IMAGE_REQUEST_CANCELLED'))) ?? 0;
+      request.on('dataReceive', (chunk: ArrayBuffer): void => {
+        size += chunk.byteLength;
+        if (size > options.maxDecodedBytes) {
+          reject(new Error('图片下载超过大小上限'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      request.on('dataEnd', resolve);
+    });
+    // Sample the shared transfer, not each page widget. A stalled stream drops to 0 B/s.
+    const timer = setInterval((): void => {
+      const now = Date.now();
+      if (now <= sampledAt) { return; }
+      const speed = Math.round((size - sampledBytes) * 1000 / (now - sampledAt));
+      sampledAt = now;
+      sampledBytes = size;
+      const percent = contentLength > 0 ? Math.min(99, Math.floor(100 * size / contentLength)) :
+        wirePercent >= 0 ? wirePercent : size > 0 ? -1 : 0;
+      if (percent !== lastPercent || speed !== lastSpeed) {
+        lastPercent = percent;
+        lastSpeed = speed;
+        options.onImageProgress?.(percent, speed);
+      }
+    }, 350);
+    try {
+      const status = (await Promise.all([request.requestInStream(url, wire), end]))[0];
+      const body = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) { body.set(new Uint8Array(chunk), offset); offset += chunk.byteLength; }
+      if (status >= 200 && status < 300) {
+        const elapsed = Date.now() - started;
+        options.onImageProgress?.(100, elapsed > 0 ? Math.round(size * 1000 / elapsed) : 0);
+      }
+      return { responseCode: status, header: header, result: body.buffer as ArrayBuffer };
+    } finally {
+      clearInterval(timer);
+      options.cancellation?.unsubscribe(subscription);
+    }
+  }
+
   /** Decode a body using the charset advertised in Content-Type (default utf-8). */
   private static decodeBody(bytes: ArrayBuffer, headers: Map<string, string>): string {
     const contentType = HttpClient.headerValue(headers, 'content-type').toLowerCase();
@@ -287,10 +369,11 @@ export class HttpClient {
   }
 
   static async getBytes(url: string, headers?: Map<string, string>, trace: string = '',
-    cancellation?: RequestCancellation): Promise<HttpResponse> {
+    cancellation?: RequestCancellation, onImageProgress?: ImageTransferProgress): Promise<HttpResponse> {
     const options = new HttpRequestOptions();
     options.traceId = trace;
     options.cancellation = cancellation;
+    options.onImageProgress = onImageProgress;
     if (headers !== undefined) {
       options.headers = headers;
     }

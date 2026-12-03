@@ -7,35 +7,53 @@ fs.writeFileSync(log,'TraceID=reader-load-tests 请求到达：生产调度、�
 const read=p=>fs.readFileSync(path.join(root,p),'utf8').replace(/^import .*;\r?\n/gm,'').replace(/\bexport /g,'');
 const tick=()=>new Promise(r=>setImmediate(r));
 function env(){
- const requests=[],released=[],cancelled=[],decoded=[],disk=new Map();
+ const requests=[],pipeline=[],released=[],cancelled=[],decoded=[],disk=new Map();
+ let cookie='';
  const ctx=vm.createContext({Map,Set,Promise,ArrayBuffer,Uint8Array,
   Log:{audit:(t,s,m)=>fs.appendFileSync(log,`TraceID=${t} [${s}] ${m}\n`),warn:()=>{}},
-  CookieJar:{header:()=>''},imageCacheKey:c=>c,
+  CookieJar:{header:()=>cookie},imageCacheKey:(u,h,ck,tr)=>`${u}|${ck}|${tr}`,
   ImageTransforms:{cancel:t=>cancelled.push(t),apply:async b=>b},
+  ImagePipeline:{fetch:async config=>{pipeline.push(config.url);return new ArrayBuffer(4)}},
   CacheManager:{imageStore:()=>({
+    has:key=>disk.has(key),
+    touch:()=>{},
     getAsync:async key=>disk.get(key),
     putAsync:async(key,bytes)=>{disk.set(key,bytes)}
   })},
-  HttpClient:{getBytes:(url,headers,trace,signal)=>new Promise((resolve,reject)=>{
+  HttpClient:{getBytes:(url,headers,trace,signal,progress)=>new Promise((resolve,reject)=>{
     const sub=signal?.subscribe(()=>reject(Error('IMAGE_REQUEST_CANCELLED')));
-    requests.push({url,resolve:()=>{signal?.unsubscribe(sub);resolve({ok:true,bytes:new ArrayBuffer(4)})}});
+    requests.push({url,progress,resolve:()=>{signal?.unsubscribe(sub);resolve({ok:true,bytes:new ArrayBuffer(4)})}});
   })},
   image:{createImageSource:()=>({
     getImageInfo:async()=>({size:{width:4000,height:6000}}),
     createPixelMap:async options=>{
       const size=options?.desiredSize??{width:4000,height:6000};
       decoded.push(size);
-      return {size,getPixelBytesNumber:()=>40*1024*1024,release:async()=>released.push(1)};
+      return {size,getImageInfo:async()=>({size}),getPixelBytesNumber:()=>40*1024*1024,release:async()=>released.push(1)};
     },release:async()=>{}})}
  });
  const code=['RequestCancellation','ImageLoadQueue','ImageLoader'].map(n=>read(`entry/src/main/ets/network/${n}.ets`)).join('\n');
- vm.runInContext(stripTypeScriptTypes(code,{mode:'transform'})+'\nglobalThis.Q=ImageLoadQueue;globalThis.L=ImageLoader;',ctx);
- return{...ctx,requests,released,cancelled,decoded,disk};
+ vm.runInContext(stripTypeScriptTypes(code,{mode:'transform'})+'\nglobalThis.Q=ImageLoadQueue;globalThis.L=ImageLoader;globalThis.logicalId=logicalImageIdentity;',ctx);
+ return{...ctx,requests,pipeline,released,cancelled,decoded,disk,setCookie:v=>{cookie=v}};
 }
 const cfg=url=>({url,method:'GET',headers:new Map(),modifyImage:''});
 let count=0;
 async function test(name,fn){await fn();count++;fs.appendFileSync(log,`TraceID=reader-load-tests 响应返回 PASS ${name}\n`);}
 (async()=>{
+ await test('export pin keeps the displayed page alive across widget retirement and cache clear',async()=>{
+  const e=env(),pending=e.L.acquireRequest(cfg('album-page'),'view');await tick();
+  e.requests[0].resolve();const view=await pending,album=view.retain();
+  view.release();e.L.clearMemory();assert.equal(e.released.length,0);
+  assert.equal(view.retain(),undefined);album.release();album.release();assert.equal(e.released.length,1);
+ });
+ await test('joining in flight replays the measured percentage and cancellation detaches just that view',async()=>{
+  const e=env(),a=[],b=[];const acquire=(id,cb)=>e.L.acquireRequest(cfg('same'),id,()=>true,false,true,0,0,'page',cb);
+  const first=acquire('a',(p,s)=>a.push([p,s]));await tick();e.requests[0].progress(24,8192);
+  const second=acquire('b',(p,s)=>b.push([p,s]));assert.deepEqual(b,[[24,8192]]);
+  const rejected=assert.rejects(first,/CANCELLED/);e.L.cancelOwned('a');await rejected;
+  e.requests[0].progress(85,4096);assert.deepEqual(a,[[0,0],[24,8192]]);assert.deepEqual(b,[[24,8192],[85,4096]]);
+  e.requests[0].resolve();(await second).release();assert.equal(e.requests.length,1);
+ });
  await test('hundreds of retired rows never enter hooks; focus admitted first; cap remains four',async()=>{
   const e=env(),all=Array.from({length:100},(_,i)=>e.Q.enqueue('row'+i,false));
   const promises=all.map(t=>t.ready.catch(()=>{}));
@@ -118,6 +136,61 @@ async function test(name,fn){await fn();count++;fs.appendFileSync(log,`TraceID=r
   assert.equal(small.pixelMap.size.height,600);assert.equal(larger.pixelMap.size.height,1200);
   assert.notStrictEqual(small.pixelMap,larger.pixelMap);assert.equal(e.requests.length,1);
   small.release();larger.release();
+ });
+ await test('reader active budget retains 200MiB of pages for back-scroll and trims on reader exit',async()=>{
+  const e=env();e.L.setReaderActive(true);
+  const leases=[];
+  for(let i=0;i<5;i++){
+   const p=e.L.acquireRequest(cfg('page'+i),'t'+i,()=>true,false,false,1000,0,'id'+i);
+   await tick();e.requests[i].resolve();leases.push(await p);
+  }
+  leases.slice(0,4).forEach(l=>l.release());
+  assert.equal(e.released.length,0,'200MiB fits inside the 256MiB active-reader budget without eviction');
+  const instant=e.L.acquireMemoryLogical('id0','back-scroll',1000,0);
+  assert.ok(instant,'scrolling back hits memory synchronously with zero queue or network work');
+  assert.equal(instant.width,1000);assert.equal(instant.height,1500);
+  instant.release();
+  e.L.setReaderActive(false);
+  assert.equal(e.released.length,4,'leaving the reader trims idle bitmaps back to the 64MiB baseline');
+  assert.equal(e.L.leaseBytes,40*1024*1024,'the visible lease remains alive');
+  leases[4].release();
+ });
+ await test('disk-cached back-scroll bypasses saturated HTTP slots and source hooks',async()=>{
+  const e=env(),first=e.L.acquireRequest(cfg('p1'),'first',()=>true,false,false,1000,0,'logical-p1');
+  await tick();e.requests[0].resolve();const l1=await first;l1.release();
+  e.L.onMemoryPressure();
+  assert.equal(e.released.length,1,'memory pressure evicted the idle bitmap');
+  assert.equal(e.L.acquireMemoryLogical('logical-p1','miss',1000,0),undefined);
+  assert.equal(e.L.hasDiskLogical('logical-p1'),true);
+  // Saturate all 4 HTTP producer slots with slow unresolved network requests.
+  const slow=Array.from({length:4},(_,i)=>e.L.acquireRequest(cfg('slow'+i),'s'+i));
+  await tick();assert.equal(e.requests.length,5);
+  const fromDisk=await e.L.acquireDiskLogical('logical-p1','disk-fast',()=>true,1000,0);
+  assert.ok(fromDisk,'local disk decode completes immediately without waiting on stalled HTTP slots');
+  assert.equal(e.requests.length,5,'no extra HTTP transfer issued');
+  fromDisk.release();
+  e.requests.slice(1).forEach(r=>r.resolve());(await Promise.all(slow)).forEach(l=>l.release());
+ });
+ await test('dynamic onLoadFailed/onResponse pages cache in memory and disk for back-scroll while isolating cookie changes',async()=>{
+  const e=env();e.setCookie('session=A');
+  const dyn={url:'https://cdn-temp-1.invalid/img',method:'GET',headers:new Map(),modifyImage:'',onLoadFailed:()=>({url:'https://cdn-temp-2.invalid/img'})};
+  const first=await e.L.acquireRequest(dyn,'dyn1',()=>true,false,true,1000,0,'eh:comic:ep:0');
+  assert.equal(e.pipeline.length,1);
+  first.release();
+  assert.equal(e.released.length,0,'dynamic reader page stays in leaseCache after scrolling off-screen');
+  const memHit=e.L.acquireMemoryLogical('eh:comic:ep:0','dyn-mem',1000,0);
+  assert.strictEqual(memHit.pixelMap,first.pixelMap);
+  assert.equal(e.pipeline.length,1,'back-scroll reuses decoded bitmap without re-fetching');
+  memHit.release();
+  e.L.onMemoryPressure();
+  assert.equal(e.released.length,1);
+  const diskHit=await e.L.acquireDiskLogical('eh:comic:ep:0','dyn-disk',()=>true,1000,0);
+  assert.ok(diskHit,'after memory eviction, dynamic page decodes from persisted disk bytes');
+  assert.equal(e.pipeline.length,1,'still zero network pipeline re-runs');
+  diskHit.release();
+  e.setCookie('session=B');
+  assert.equal(e.L.acquireMemoryLogical('eh:comic:ep:0','cookie-changed',1000,0),undefined);
+  assert.equal(e.L.hasDiskLogical('eh:comic:ep:0'),false,'account cookie change invalidates logical shortcut');
  });
  console.log(`PASS ${count} reader scheduling/cancellation/memory cases; deterministic production-method tests`);
 })().catch(e=>{fs.appendFileSync(log,`TraceID=reader-load-tests 异常 ${e.stack}\n`);console.error(e);process.exitCode=1});

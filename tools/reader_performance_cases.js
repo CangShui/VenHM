@@ -18,7 +18,7 @@ const helperPath='entry/src/main/ets/features/ReaderRenderSource.ets';
 const helpers=['ReaderModes','ReaderSpreads','ReadingPosition','ReaderTapPolicy','ReaderWorkload'].map(n=>read(`entry/src/main/ets/features/${n}.ets`)).join('\n')+
  (fs.existsSync(path.join(root,helperPath))?'\n'+read(helperPath):'');
 const options=read('entry/src/main/ets/foundation/ReaderSettings.ets').split('class ReaderProfile')[0];
-vm.runInContext(stripTypeScriptTypes(helpers+'\n'+options+'\n'+reader,{mode:'transform'})+'\nglobalThis.Reader=ReaderPage;',ctx);
+vm.runInContext(stripTypeScriptTypes(helpers+'\n'+options+'\n'+reader,{mode:'transform'})+'\nglobalThis.Reader=ReaderPage;globalThis.Workload=ReaderWorkload;',ctx);
 function tick(ms){now+=ms;for(const [id,t] of Array.from(tasks))if(t.at<=now){tasks.delete(id);t.fn();}}
 function page(n=1000,mode='galleryLeftToRight',size=1){tasks.clear();saves=[];calls=[];const p=new ctx.Reader();
  p.loading=false;p.progressReady=true;p.mode=mode;p.epId='ch';p.chapterIds=['ch','next'];p.sourceKey='s';p.comicId='c';
@@ -106,6 +106,29 @@ test('flow ratios use image identity and survive chapter revisits without trigge
  assert.doesNotMatch(raw,/imageRatios\.clear\(\)/);
  p.restorePage=-1;p.onFlowImageSize(0,p.renderGeneration,600,1200);
  assert.equal(calls.length,0);assert.equal(p.layoutPending,false);
+});
+test('directional idle prefetch follows forward and backward reading and covers all visible flow items as priority',()=>{
+ const prefetched=[];
+ const unbind=ctx.Workload.subscribe(()=>{});
+ ctx.Workload.bindPrefetch(spec=>prefetched.push(spec),()=>{});
+ const p=page(50,'waterfallTopToBottom');
+ p.visible=true;p.workloadActive=true;ctx.Workload.setReaderVisible(true,'test-reader');
+ p.restorePage=-1;p.visibleFirst=10;p.visibleLast=12;p.updatePage(10);
+ p.onImageReady(10,p.renderGeneration,true);
+ assert.equal(prefetched.length,1);
+ assert.deepEqual(Array.from(prefetched[0].urls),['page-13','page-14','page-15','page-9']);
+ prefetched[0].onRatio('page-13',0.4);
+ assert.equal(p.imageRatios.get('page-13'),0.4,'prefetched dimensions warm up layout ratios ahead of scroll');
+ // User scrolls backward from page 10 to page 8: prefetch reverses direction automatically.
+ prefetched.length=0;
+ p.visibleFirst=8;p.visibleLast=9;p.updatePage(8);
+ p.onImageReady(8,p.renderGeneration,true);
+ assert.equal(prefetched.length,1);
+ assert.deepEqual(Array.from(prefetched[0].urls),['page-7','page-6','page-5','page-9']);
+ ctx.Workload.setReaderVisible(false,'test-reader');
+ unbind();
+ assert.match(raw,/priority: display >= this\.priorityFirst && display <= this\.priorityLast/);
+ assert.doesNotMatch(raw,/clockInfo/);
 });
 console.log(`${count} passed, ${failures} failed; bounded demand simulation + production render contracts, not device mount measurement.`);
 if(failures)process.exitCode=1;

@@ -6,10 +6,30 @@
  * WHOLE visible reading viewport, not an individual picture or decoded bitmap.
  */
 export class ReaderClickZones {
-  static action(x: number, y: number, pageTurns: boolean, rtl: boolean, reverse: boolean): string {
+  // Left, right, top and bottom edges of the menu, in viewport fractions.
+  static defaults(): number[] { return [0.33, 0.66, 0.33, 0.66]; }
+
+  static restore(value: string): number[] {
+    const edges = value.split(',').map((part: string) => Number(part));
+    if (edges.length !== 4 || !edges.every((v: number) => Number.isFinite(v)) ||
+      edges[0] < 0.1 || edges[1] > 0.9 || edges[2] < 0.1 || edges[3] > 0.9 ||
+      edges[1] - edges[0] < 0.1499 || edges[3] - edges[2] < 0.1499) { return ReaderClickZones.defaults(); }
+    return edges;
+  }
+
+  static drag(edges: number[], index: number, position: number): number[] {
+    const next = edges.slice();
+    const lower = index % 2 === 0;
+    next[index] = Math.max(lower ? 0.1 : edges[index - 1] + 0.15,
+      Math.min(lower ? edges[index + 1] - 0.15 : 0.9, position));
+    return next;
+  }
+
+  static action(x: number, y: number, pageTurns: boolean, rtl: boolean, reverse: boolean,
+    edges: number[] = ReaderClickZones.defaults()): string {
     if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= 1 || y >= 1) { return 'none'; }
-    const column = x < 0.33 ? 0 : x < 0.66 ? 1 : 2;
-    const row = y < 0.33 ? 0 : y < 0.66 ? 1 : 2;
+    const column = x < edges[0] ? 0 : x < edges[1] ? 1 : 2;
+    const row = y < edges[2] ? 0 : y < edges[3] ? 1 : 2;
     if (row === 1 && column === 1) { return 'menu'; }
     if (!pageTurns) { return 'none'; }
     // Mirror side columns for manga RTL without reversing the vertical center
@@ -63,6 +83,7 @@ export class ReaderCanvasGesture {
 
   get downX(): number { return this.startX; }
   get downY(): number { return this.startY; }
+  canHold(): boolean { return this.down && !this.rejected; }
 
   cancel(): void { this.down = false; this.rejected = true; }
 }

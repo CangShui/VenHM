@@ -309,6 +309,7 @@ export struct ExploreView {
 
         }
         .columnsTemplate('1fr 1fr 1fr')
+        .cachedCount(6)
         .columnsGap(10)
         .rowsGap(14)
         .padding({ left: 20, right: 20, bottom: 12 })

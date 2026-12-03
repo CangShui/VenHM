@@ -440,7 +440,7 @@ export struct SearchView {
                 .onClick(() => { this.loadMore(); })
             }.width('100%').padding({ top: 10, bottom: 28 }).alignItems(HorizontalAlign.Center)
           }.columnStart(0).columnEnd(2)
-        }.columnsTemplate('1fr 1fr 1fr').columnsGap(10).rowsGap(14)
+        }.columnsTemplate('1fr 1fr 1fr').cachedCount(6).columnsGap(10).rowsGap(14)
           .padding({ left: 20, right: 20, bottom: 12 }).width('100%').layoutWeight(1)
           .onReachEnd(() => { this.reachEnd(); })
 

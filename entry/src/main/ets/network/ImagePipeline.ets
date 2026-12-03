@@ -6,7 +6,7 @@ import { ImageRequestConfig } from '../source/ComicSource';
 import { ImageConfigParser } from '../source/ImageConfigParser';
 import { AppContext } from '../foundation/AppContext';
 import { Log } from '../foundation/Log';
-import { HttpClient, HttpRequestOptions } from './HttpClient';
+import { HttpClient, HttpRequestOptions, ImageTransferProgress } from './HttpClient';
 import { ImageTransforms } from './ImageTransforms';
 
 /** One byte pipeline for covers/reader/download/acceptance, with upstream's five recovery attempts. */
@@ -83,7 +83,7 @@ export class ImagePipeline {
   }
 
   static async fetch(initial: ImageRequestConfig, trace: string,
-    shouldContinue: () => boolean = (): boolean => true): Promise<ArrayBuffer> {
+    shouldContinue: () => boolean = (): boolean => true, onImageProgress?: ImageTransferProgress): Promise<ArrayBuffer> {
     let config = initial;
     const fallback = initial.url;
     Log.audit(trace, '图片流水线到达', '配置→请求→onResponse→modifyImage→实际解码；最多5次配置恢复');
@@ -100,8 +100,9 @@ export class ImagePipeline {
           bytes = ImagePipeline.local(config.url);
         } else {
           if (!/^https?:\/\//.test(config.url)) { throw new Error('图片网络地址必须为HTTP(S)'); }
-          const response = await HttpClient.request(config.url, ImagePipeline.method(config.method),
-            ImagePipeline.requestOptions(config, trace));
+          const options = ImagePipeline.requestOptions(config, trace);
+          options.onImageProgress = onImageProgress;
+          const response = await HttpClient.request(config.url, ImagePipeline.method(config.method), options);
           if (!response.ok || response.bytes === undefined) { throw new Error(`图片HTTP ${response.status}`); }
           bytes = response.bytes;
         }

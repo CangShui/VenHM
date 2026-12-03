@@ -5,6 +5,7 @@ import { window } from '@kit.ArkUI';
 import { AppContext } from '../foundation/AppContext';
 import { Log } from '../foundation/Log';
 import { DownloadQueue } from '../features/DownloadQueue';
+import { ImageLoader } from '../network/ImageLoader';
 
 const DOMAIN = 0x0000;
 /** Same canvas colour as UiTheme.page; drawn behind the transparent system bars. */
@@ -99,5 +100,14 @@ export default class EntryAbility extends UIAbility {
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     this.routeFromWant(want);
+  }
+
+  onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+    if (level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_LOW ||
+        level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_CRITICAL ||
+        level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_LOW ||
+        level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_CRITICAL) {
+      ImageLoader.onMemoryPressure();
+    }
   }
 }

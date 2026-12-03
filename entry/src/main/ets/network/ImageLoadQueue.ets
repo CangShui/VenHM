@@ -1,5 +1,12 @@
 import { Log } from '../foundation/Log';
 
+/** Canonical collision-free request identity shared by image widgets and reader prefetch. */
+export function logicalImageIdentity(url: string, sourceKey: string, comicId: string,
+  epId: string, thumbnail: boolean): string {
+  const parts: string[] = [url, sourceKey, comicId, epId, thumbnail ? '1' : '0'];
+  return parts.map((part: string): string => `${part.length}:${part}`).join('');
+}
+
 /** Admission covers source hooks, transfer and decode, including dynamic images. */
 export class ImageLoadTicket {
   readonly trace: string;
@@ -25,6 +32,11 @@ export class ImageLoadQueue {
   private static active: number = 0;
   private static readonly waiting: ImageLoadTicket[] = [];
   private static scheduled: boolean = false;
+
+  /** True when foreground pages are already using or waiting for queue slots. */
+  static isBusy(): boolean {
+    return ImageLoadQueue.active >= 2 || ImageLoadQueue.waiting.length > 0;
+  }
 
   static enqueue(trace: string, priority: boolean): ImageLoadTicket {
     const ticket = new ImageLoadTicket(trace, priority);

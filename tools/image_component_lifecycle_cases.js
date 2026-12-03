@@ -10,15 +10,18 @@ const raw=fs.readFileSync(path.join(root,'entry/src/main/ets/components/ComicWid
 const source=(raw.slice(0,raw.indexOf('  build() {'))+'}').replace(/^import .*;\r?\n/gm,'').replace(/\bexport /g,'')
   .replace(/@(?:Entry|Component|State|Prop)\s*|@Watch\('[^']+'\)\s*/g,'').replace('struct AsyncComicImage','class AsyncComicImage');
 function environment(){
-  const requests=[],rejections=[],warnings=[],cancels=[],configs=[],resolved=[];
+  const requests=[],rejections=[],warnings=[],cancels=[],configs=[],resolved=[],memory=new Map(),disk=new Map();
   const ctx=vm.createContext({
     ImageFit:{Cover:1},ImageRequestConfig:class{url='';method='GET';headers=new Map();modifyImage=''},
     SourceManager:{find:key=>({key})},ImageRequests:{resolve:async(source,url,thumbnail,comicId,epId)=>{
       resolved.push({source:source.key,url,thumbnail,comicId,epId});return {url,method:'GET'};
     }},
     ImageLoader:{cancelOwned:trace=>cancels.push(trace),
-      acquireRequest:(config,trace,active,thumbnail)=>{
-        configs.push({config,trace,active,thumbnail});
+      acquireMemoryLogical:id=>memory.get(id),
+      hasDiskLogical:id=>disk.has(id),
+      acquireDiskLogical:async id=>disk.get(id),
+      acquireRequest:(config,trace,active,thumbnail,priority,w,h,id,progress)=>{
+        configs.push({config,trace,active,thumbnail,progress});
         return new Promise((resolve,reject)=>{requests.push(resolve);rejections.push(reject)});
       }},
     Log:{audit:(t,s,m)=>fs.appendFileSync(log,`TraceID=${t} [${s}] ${m}\n`),warn:(t,m)=>warnings.push(m)}
@@ -26,9 +29,9 @@ function environment(){
   const geometry=fs.readFileSync(path.join(root,'entry/src/main/ets/features/ReaderImageLayout.ets'),'utf8').replace(/\bexport /g,'');
   const queue=fs.readFileSync(path.join(root,'entry/src/main/ets/network/ImageLoadQueue.ets'),'utf8')
     .replace(/^import .*;\r?\n/gm,'').replace(/\bexport /g,'');
-  vm.runInContext(stripTypeScriptTypes(queue+'\n'+geometry+'\n'+source,{mode:'transform'})+'\nglobalThis.Component=AsyncComicImage;',ctx);
+  vm.runInContext(stripTypeScriptTypes(queue+'\n'+geometry+'\n'+source,{mode:'transform'})+'\nglobalThis.Component=AsyncComicImage;globalThis.Q=ImageLoadQueue;globalThis.logicalId=logicalImageIdentity;',ctx);
   const p=new ctx.Component();p.url='u';p.sourceKey='fixture';
-  return {p,requests,rejections,warnings,cancels,configs,resolved};
+  return {ctx,p,requests,rejections,warnings,cancels,configs,resolved,memory,disk};
 }
 /** Distinct leases over one decoded map, mirroring one lease per consumer. */
 function pixel(){
@@ -42,6 +45,15 @@ async function test(name,fn){await fn();count++;fs.appendFileSync(log,`[响应�
 async function loaded(){const e=environment(),a=pixel();e.p.aboutToAppear();await tick();e.requests[0](a.lease);await tick();return {e,a}}
 function change(e,url='v'){e.p.url=url;e.p.reloadImage()}
 (async()=>{
+  await test('recycled page resets transfer progress and ignores late percentages from its old image',async()=>{
+    const e=environment();e.p.aboutToAppear();await tick();e.configs[0].progress(47,1536);
+    assert.deepEqual([e.p.downloadPercent,e.p.speedLabel()],[47,'1.5 KB/s']);change(e);await tick();
+    e.configs[0].progress(99,4000);assert.deepEqual([e.p.downloadPercent,e.p.speedLabel()],[0,'0 B/s']);
+    e.configs[1].progress(-1,1572864);assert.deepEqual([e.p.downloadPercent,e.p.speedLabel()],[-1,'1.5 MB/s']);
+    e.configs[1].progress(100,500);assert.deepEqual([e.p.downloadPercent,e.p.speedLabel()],[100,'500 B/s']);
+    assert.equal(e.p.pixelMap,undefined,'download end is not decode completion');
+    e.requests[1](pixel().lease);await tick();assert.ok(e.p.pixelMap);
+  });
   await test('same-identity reuse preserves decoded JM image without cancel or second fetch',async()=>{
     const {e,a}=await loaded();e.p.aboutToReuse({url:'u'});await tick();
     assert.strictEqual(e.p.pixelMap,a.map,'same-identity reuse must not blank a decoded image');
@@ -122,6 +134,40 @@ function change(e,url='v'){e.p.url=url;e.p.reloadImage()}
   });
   await test('queued reload after disappear never restarts loading',async()=>{
     const e=environment();e.p.aboutToAppear();await tick();change(e);e.p.aboutToDisappear();await tick();assert.equal(e.requests.length,1);
+  });
+  await test('revisited memory-cached page commits synchronously without queue wait, hook or blanking',async()=>{
+    const e=environment(),a=pixel();
+    const id=e.ctx.logicalId('u','fixture','','',true);
+    e.memory.set(id,{pixelMap:a.map,width:100,height:200,release:()=>{a.state.leaseReleases++}});
+    // Occupy all 4 queue slots: a memory hit must still render synchronously on appear.
+    const blockers=Array.from({length:4},(_,i)=>e.ctx.Q.enqueue('busy'+i,false));
+    await tick();
+    e.p.naturalHeight=true;
+    const ready=[];e.p.onReadyChanged=v=>ready.push(v);
+    e.p.aboutToAppear();
+    assert.strictEqual(e.p.pixelMap,a.map,'rendered synchronously before any microtask');
+    assert.equal(e.p.decodedRatio,0.5);
+    assert.deepEqual(ready,[true],'never emitted a false/spinner state');
+    assert.equal(e.resolved.length,0,'skipped source onImageLoad hook');
+    assert.equal(e.requests.length,0);
+    e.p.aboutToDisappear();
+    assert.equal(a.count(),1);
+    blockers.forEach(t=>e.ctx.Q.finish(t));
+  });
+  await test('revisited disk-cached page bypasses saturated network queue and source hook',async()=>{
+    const e=environment(),a=pixel();
+    const id=e.ctx.logicalId('u','fixture','','',true);
+    e.disk.set(id,{pixelMap:a.map,width:80,height:160,release:()=>{a.state.leaseReleases++}});
+    const blockers=Array.from({length:4},(_,i)=>e.ctx.Q.enqueue('busy'+i,false));
+    await tick();
+    e.p.naturalHeight=true;e.p.aboutToAppear();
+    await tick();
+    assert.strictEqual(e.p.pixelMap,a.map);
+    assert.equal(e.p.decodedRatio,0.5);
+    assert.equal(e.resolved.length,0,'disk fast path skips source hook');
+    assert.equal(e.requests.length,0);
+    e.p.aboutToDisappear();
+    blockers.forEach(t=>e.ctx.Q.finish(t));
   });
   console.log(`PASS ${count} production image component lease/race cases; ArkUI/SDK device checks pending.`);
 })().catch(e=>{fs.appendFileSync(log,e.stack+'\n');console.error(e);process.exitCode=1});

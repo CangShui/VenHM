@@ -11,6 +11,9 @@ import { SourceSettingsUsability } from '../features/SourceSettingsUsability';
 import { ImageTransformUsability } from '../features/ImageTransformUsability';
 import { SourceAccountUsability } from '../features/SourceAccountUsability';
 import { NativeHttpCodecUsability } from '../features/NativeHttpCodecUsability';
+import { ReaderWorkload, ReaderPrefetchSpec } from '../features/ReaderWorkload';
+import { ReaderPrefetch } from '../features/ReaderPrefetch';
+import { ImageLoader } from '../network/ImageLoader';
 
 /**
  * Startup orchestration.
@@ -23,6 +26,27 @@ import { NativeHttpCodecUsability } from '../features/NativeHttpCodecUsability';
 export class AppInit {
   private static done: boolean = false;
   private static initializing: Promise<void> | undefined = undefined;
+  private static readerBound: boolean = false;
+  private static prefetcher?: ReaderPrefetch;
+
+  private static ensureReaderBinding(): void {
+    if (AppInit.readerBound) { return; }
+    AppInit.readerBound = true;
+    const prefetcher = new ReaderPrefetch();
+    AppInit.prefetcher = prefetcher;
+    ImageLoader.setReaderActive(ReaderWorkload.isReaderVisible());
+    ReaderWorkload.subscribe((visible: boolean): void => {
+      ImageLoader.setReaderActive(visible);
+    });
+    ReaderWorkload.bindPrefetch(
+      (spec: ReaderPrefetchSpec): void => {
+        prefetcher.schedule(
+          spec.urls, spec.sourceKey, spec.comicId, spec.epId,
+          spec.maxWidth, spec.maxHeight, spec.onRatio);
+      },
+      (): void => { prefetcher.cancel(); }
+    );
+  }
 
   static async init(): Promise<void> {
     if (AppInit.done) {
@@ -42,6 +66,7 @@ export class AppInit {
 
   private static async run(): Promise<void> {
     const start = Date.now();
+    AppInit.ensureReaderBinding();
     await Settings.init();
     // The retired backup screen persisted only its endpoint; credentials were
     // session-only. Remove that one known key, preserving all reader settings.
@@ -49,21 +74,9 @@ export class AppInit {
     AppInit.removeRetiredPictureCopies();
     await Database.init();
     await CookieJar.init();
-    try {
-      await CookieJar.selfTest();
-      Log.info('AppInit', 'cookie contracts OK: scope/path/secure/expiry/persistence');
-    } catch (error) {
-      Log.error('AppInit', `cookie contract FAILED: ${error}`);
-    }
     // Load the native QuickJS module + assets/init.js before sources: installed
     // .js sources are only usable once the engine is up.
     await JsEngine.init();
-    try { NativeHttpCodecUsability.run(); }
-    catch (error) { Log.audit('native-http-codec-init', '原生解码契约失败', '固定向量或上限校验失败；不能声明原生解码可用'); }
-    if (JsEngine.isAvailable) {
-      try { await ImageTransformUsability.run(); }
-      catch (error) { Log.error('AppInit', `image pixel contract FAILED: ${String(error)}`); }
-    }
     // Index installs a component-owned dialog builder before invoking init.
     await SourceManager.init();
     try {
@@ -75,6 +88,21 @@ export class AppInit {
     catch (error) { Log.audit('auth-fixture-restore', '合成账号恢复异常', '只影响合成测试注册；没有自动登录实际源'); }
     AppInit.done = true;
     Log.info('AppInit', `ready in ${Date.now() - start}ms`);
+    // Run self-diagnostic probes off the critical cold-start path so first
+    // screen rendering is never blocked by PNG encode/decode or SQLite probes.
+    setTimeout((): void => {
+      if (ReaderWorkload.isReaderVisible()) { return; }
+      CookieJar.selfTest()
+        .then((): void => { Log.info('AppInit', 'cookie contracts OK: scope/path/secure/expiry/persistence'); })
+        .catch((error: Object): void => { Log.error('AppInit', `cookie contract FAILED: ${error}`); });
+      try { NativeHttpCodecUsability.run(); }
+      catch (error) { Log.audit('native-http-codec-init', '原生解码契约失败', '固定向量或上限校验失败；不能声明原生解码可用'); }
+      if (JsEngine.isAvailable && !ReaderWorkload.isReaderVisible()) {
+        ImageTransformUsability.run().catch((error: Object): void => {
+          Log.error('AppInit', `image pixel contract FAILED: ${String(error)}`);
+        });
+      }
+    }, 300);
     // Fire-and-forget: the verdicts land in hilog so the source compatibility
     // matrix can be read off the device after every install.
     SourceSelfTest.run().catch((error: Object) => {

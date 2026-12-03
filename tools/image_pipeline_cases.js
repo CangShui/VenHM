@@ -76,12 +76,15 @@ async function test(name,run){await run();count++;fs.appendFileSync(log,`[响应
     await e.ctx.Pipeline.fetch(c,'t');assert.equal(e.callbacks.length,0);
   });
   await test('HTTP failure invokes async recovery with no arguments and replaces whole config',async()=>{
-    const e=environment();let failures=0;
-    e.ctx.HttpClient.request=async(u,m,o)=>{e.calls.push({u,m,o});return ++failures===1?{ok:false,status:403}:{ok:true,bytes:Uint8Array.from([1]).buffer}};
+    const e=environment(),progress=[];let failures=0;
+    e.ctx.HttpClient.request=async(u,m,o)=>{e.calls.push({u,m,o});o.onImageProgress(0,0);
+      if(++failures===1){o.onImageProgress(25,8000);return {ok:false,status:403}}
+      o.onImageProgress(75,2000);return {ok:true,bytes:Uint8Array.from([1]).buffer}};
     const c=e.config({headers:{secret:'old'},onLoadFailed:async function(){
       assert.equal(arguments.length,0);return {url:'https://fixture.invalid/recovered',method:'POST',data:'new',headers:{new:'value'}};
     }});
-    await e.ctx.Pipeline.fetch(c,'t');assert.equal(e.calls.length,2);
+    await e.ctx.Pipeline.fetch(c,'t',()=>true,(p,s)=>progress.push([p,s]));assert.equal(e.calls.length,2);
+    assert.deepEqual(progress,[[0,0],[25,8000],[0,0],[75,2000]],'a recovered image reports its own transfer');
     assert.equal(e.calls[1].u,'https://fixture.invalid/recovered');assert.equal(e.calls[1].m,'POST');
     assert.equal(e.calls[1].o.headers.has('secret'),false);assert.equal(e.calls[1].o.rawBody,'new');
   });

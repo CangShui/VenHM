@@ -5,8 +5,11 @@ const root=path.resolve(__dirname,'..'),log=path.join(root,'logs/http-adapter-ca
 fs.mkdirSync(path.dirname(log),{recursive:true});fs.writeFileSync(log,'[请求到达] TraceID=http-adapter-tests production HTTP adapter; SDK mocked, no claim of real empty-body failure cause\n');
 function env(){
   const calls=[],events=[];let destroyed=0,response={responseCode:200,header:{},result:Uint8Array.from([1,2]).buffer};
+  let now=0,timer;
   const ctx=vm.createContext({
     Uint8Array,ArrayBuffer,Map,Buffer,fs:{},
+    Date:class extends Date{static now(){return now}},
+    setInterval:fn=>{timer=fn;return 1},clearInterval:()=>{timer=undefined},
     setTimeout:fn=>fn(),
     util:{TextEncoder:class{encodeInto(s){return Buffer.from(s)}},TextDecoder:{create:()=>({decodeToString:b=>Buffer.from(b).toString('utf8')})}},
     Log:{audit:(t,s,m)=>{events.push({t,s,m});fs.appendFileSync(log,`TraceID=${t} [${s}] ${m}\n`)},warn:()=>{},error:()=>{}},
@@ -17,11 +20,50 @@ function env(){
   const code=fs.readFileSync(path.join(root,'entry/src/main/ets/network/HttpClient.ets'),'utf8')
     .replace(/^import .*;\r?\n/gm,'').replace(/\bexport /g,'');
   vm.runInContext(stripTypeScriptTypes(code,{mode:'transform'})+'\nglobalThis.Client=HttpClient;globalThis.Options=HttpRequestOptions;',ctx);
-  return {ctx,calls,events,Client:ctx.Client,Options:ctx.Options,setResponse:v=>response=v,get destroyed(){return destroyed}};
+  return {ctx,calls,events,Client:ctx.Client,Options:ctx.Options,setResponse:v=>response=v,
+    tick:ms=>{now+=ms;timer?.()},get sampling(){return !!timer},get destroyed(){return destroyed}};
 }
 let count=0;
-async function test(name,fn){await fn();count++;fs.appendFileSync(log,`[响应返回] TraceID=http-adapter-tests PASS ${name}\n`)}
+async function test(name,fn){
+  let timer;
+  try{
+    await Promise.race([fn(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(`Timed out: ${name}`)),3000)})]);
+    count++;fs.appendFileSync(log,`[响应返回] TraceID=http-adapter-tests PASS ${name}\n`);
+  }finally{clearTimeout(timer)}
+}
 (async()=>{
+  await test('streaming image reports measured bytes, preserves cookies/status/body, waits for both completion signals',async()=>{
+    for(const lengthSource of ['sdk','header','unknown','compressed']){
+      const e=env(),handlers={},seen=[];let resolveCode,gotHeaders,closed=0;
+      e.ctx.CookieJar.receive=(_url,header)=>{gotHeaders=header};
+      e.ctx.ContentDecoding={decode:bytes=>bytes}; // NetStack already decoded the compressed fixture.
+      e.ctx.http.createHttp=()=>({on:(name,fn)=>{handlers[name]=fn},destroy:()=>closed++,
+        requestInStream:()=>new Promise(resolve=>{resolveCode=resolve})});
+      const p=e.Client.getBytes('https://fixture.invalid/image',new Map(),'stream',undefined,(pct,rate)=>seen.push([pct,rate]));
+      const headers={'set-cookie':['a=b','c=d']};
+      if(lengthSource==='header'||lengthSource==='compressed')headers['Content-Length']='4';
+      if(lengthSource==='compressed')headers['Content-Encoding']='gzip';
+      handlers.headersReceive(headers);
+      handlers.dataReceive(Uint8Array.of(1,2).buffer);
+      handlers.dataReceiveProgress({receiveSize:2,totalSize:lengthSource==='sdk'?4:0});
+      const percent=['sdk','header'].includes(lengthSource)?50:-1;
+      e.tick(500);e.tick(500);assert.deepEqual(seen,[[0,0],[percent,4],[percent,0]]);
+      if(lengthSource==='sdk'){resolveCode(200);await Promise.resolve();assert.equal(closed,0);}
+      handlers.dataReceive(Uint8Array.of(3,4).buffer);handlers.dataEnd();if(lengthSource!=='sdk')resolveCode(200);
+      const r=await p;assert.deepEqual(Array.from(new Uint8Array(r.bytes)),[1,2,3,4]);assert.equal(r.status,200);
+      assert.deepEqual(seen.at(-1),[100,4]);assert.equal(gotHeaders,headers);assert.equal(closed,1);assert.equal(e.sampling,false);
+    }
+  });
+  await test('stream error and oversized payload destroy the request and never report completion',async()=>{
+    for(const failure of ['io','size']){
+      const e=env(),o=new e.Options(),handlers={},seen=[];let closed=0;
+      o.retries=0;o.maxDecodedBytes=3;o.onImageProgress=n=>seen.push(n);
+      e.ctx.http.createHttp=()=>({on:(n,f)=>{handlers[n]=f},destroy:()=>closed++,
+        requestInStream:async()=>{if(failure==='io')throw Error('offline');handlers.dataReceive(new ArrayBuffer(4));return 200;}});
+      await assert.rejects(e.Client.request('https://fixture.invalid','GET',o));
+      assert.equal(closed,1);assert.ok(!seen.includes(100));assert.equal(e.sampling,false);
+    }
+  });
   await test('explicit empty raw/JSON/form/byte bodies omit extraData without becoming GET',async()=>{
     for(const [field,value] of [['rawBody',''],['jsonBody',''],['formBody',''],['extraData',new Uint8Array(0)]]){
       const e=env(),o=new e.Options();o[field]=value;o.asBytes=true;o.traceId='http-adapter-tests';

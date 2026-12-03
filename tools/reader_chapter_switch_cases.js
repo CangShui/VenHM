@@ -93,7 +93,6 @@ function harness(options){
     const body=methodSource(page,'private async goToChapter(next: number): Promise<void> {');
     assert.match(body,/this\.chapterTransition = this\.images\.length > 0;/);
     assert.match(body,/this\.chapterTransition = false;/);
-    assert.match(body,/offset > 0[\s\S]{0,90}scheduleAnchorRestore\(\)/);
     assert.match(page,/if \(this\.loading && !\(this\.chapterTransition && this\.images\.length > 0\)\) \{/);
     assert.match(page,/@State chapterTransition: boolean = false;/);
   });

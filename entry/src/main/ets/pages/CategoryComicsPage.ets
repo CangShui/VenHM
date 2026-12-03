@@ -206,7 +206,7 @@ struct CategoryComicsPage {
                 .onClick(() => { this.load(this.currentPage + 1); })
             }.width('100%').padding({ top: 10, bottom: 28 }).alignItems(HorizontalAlign.Center)
           }.columnStart(0).columnEnd(2)
-        }.columnsTemplate('1fr 1fr 1fr').columnsGap(12).rowsGap(18).padding({ top: 12, bottom: 12 }).layoutWeight(1).width('100%')
+        }.columnsTemplate('1fr 1fr 1fr').cachedCount(6).columnsGap(12).rowsGap(18).padding({ top: 12, bottom: 12 }).layoutWeight(1).width('100%')
           .onReachEnd(() => { this.reachEnd(); })
 
       }

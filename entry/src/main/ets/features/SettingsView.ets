@@ -5,6 +5,7 @@ import { AppContext } from '../foundation/AppContext';
 import { JsRuntimeStatus } from '../source/JsRuntime';
 import { SourceManager } from '../source/SourceManager';
 import { UiTheme, UiIcon, UiSettingsRow, UiSectionHeading } from '../components/UiKit';
+import BuildProfile from 'BuildProfile';
 
 /**
  * Settings tab.
@@ -125,6 +126,7 @@ export struct SettingsView {
               Text('VenHM').fontSize(16).fontWeight(FontWeight.Medium).fontColor(UiTheme.ink)
               Text('VeneraNext 的原生鸿蒙（ArkTS/ArkUI）移植').fontSize(12).fontColor(UiTheme.muted).lineHeight(18)
               Text('bundle: com.venerahm.reader').fontSize(11).fontColor(UiTheme.muted)
+              Text(`v${BuildProfile.VERSION_NAME} · 构建 ${BuildProfile.BUILD_STAMP}`).fontSize(11).fontColor(UiTheme.muted)
             }.alignItems(HorizontalAlign.Start).layoutWeight(1)
           }.width('100%').padding(18)
           Divider().color(UiTheme.line).margin({ left: 80, right: 18 })

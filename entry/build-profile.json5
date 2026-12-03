@@ -1,6 +1,12 @@
 {
   "apiType": "stageMode",
   "buildOption": {
+    "arkOptions": {
+      "buildProfileFields": {
+        // Replaced with the current build time by entry/hvigorfile.ts.
+        "BUILD_STAMP": "dev"
+      }
+    },
     "resOptions": {
       "copyCodeResource": {
         "enable": false

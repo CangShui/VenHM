@@ -19,9 +19,12 @@ import { ChapterInfo, ReaderModes, READER_MODES } from '../features/ReaderModes'
 import { ChapterEntry, ChapterSection, ChapterNavigation } from '../features/ChapterNavigation';
 import { ReaderRenderItem, ReaderRenderSource } from '../features/ReaderRenderSource';
 import { ReaderVolumeKeys } from '../features/ReaderVolumeKeys';
-import { ReaderWorkload } from '../features/ReaderWorkload';
-import batteryInfo from '@ohos.batteryInfo';
+import { ReaderWorkload, ReaderPrefetchSpec } from '../features/ReaderWorkload';
 import { ReaderWindowChrome } from '../components/ReaderWindowChrome';
+import { ReaderAlbum } from '../features/ReaderAlbum';
+import { ImageLease } from '../network/ImageLoader';
+import { Settings } from '../foundation/Settings';
+import { ReaderZoneEditor } from '../components/ReaderZoneEditor';
 import { ReaderClickZones, ReaderCanvasGesture } from '../components/ReaderClickZones';
 
 /** Paged / continuous reader. Persist only a validated, successfully loaded chapter. */
@@ -37,8 +40,8 @@ struct ReaderPage {
   @State chapterSections: ChapterSection[] = [];
   @State images: string[] = [];
   /** Rendered order: right-to-left modes reverse it, exactly like upstream. */
-  @State displayImages: string[] = [];
-  @State displaySpreads: ReaderSpread[] = [];
+  displayImages: string[] = [];
+  displaySpreads: ReaderSpread[] = [];
   private flowSource: ReaderRenderSource = new ReaderRenderSource();
   private spreadSource: ReaderRenderSource = new ReaderRenderSource();
   /** Image lifetime is independent of the page-turn transform reset token. */
@@ -56,6 +59,9 @@ struct ReaderPage {
   private canvasTapVersion: number = 0;
   private canvasDownGeneration: number = -1;
   private canvasDownLoad: number = -1;
+  private swipeFromTop: boolean = false;
+  private swipeFromBottom: boolean = false;
+  @State private chapterShift: number = 0;
   private previousEndLoad: number = -1;
   private previousEndRender: number = -1;
   private previousEndPage: number = -1;
@@ -67,6 +73,11 @@ struct ReaderPage {
   private imageRatios: Map<string, number> = new Map<string, number>();
   private visibleFirst: number = 0;
   private visibleLast: number = 0;
+  @State private priorityFirst: number = 0;
+  @State private priorityLast: number = 0;
+  @State private initialListIndex: number = 0;
+  private scrollDirection: number = 1;
+  private workloadActive: boolean = false;
   /** Guards anchor restores that would otherwise fight the reader's scrolling. */
   private lastUserScrollAt: number = 0;
   @State private scrolling: boolean = false;
@@ -126,11 +137,13 @@ struct ReaderPage {
   @State private toolbarVisible: boolean = false;
   private windowChrome?: ReaderWindowChrome;
   @State private immersiveError: string = '';
-  @State private pressImage: number = -1;
-  @State private pressX: number = 50;
-  @State private pressY: number = 50;
-  @State private clockInfo: string = '';
-  private infoTimer: number = -1;
+  @State private zoneEditor: boolean = false;
+  @State private zoneEdges: number[] = [0.33, 0.66, 0.33, 0.66];
+  private albumBusy: boolean = false;
+  private touchedPage: number = -1;
+  private imageDownTime: number = -1;
+  private canvasDownTime: number = -1;
+  private touchedLease?: ImageLease;
 
   aboutToAppear(): void {
     AppContext.ensureInitialized(this.getUIContext().getHostContext());
@@ -159,8 +172,6 @@ struct ReaderPage {
     this.leavingReader = false;
     this.enterReaderFullscreen();
     this.reloadSettings();
-    this.startReaderInfo();
-
   }
 
   onPageHide(): void {
@@ -210,6 +221,7 @@ struct ReaderPage {
   }
 
   onBackPress(): boolean {
+    if (this.zoneEditor) { this.zoneEditor = false; return true; }
     if (this.showSpeedMenu || this.showModeMenu) {
       this.showSpeedMenu = false;
       this.showModeMenu = false;
@@ -417,8 +429,12 @@ struct ReaderPage {
         throw new Error(`漫画源不存在: ${this.sourceKey}`);
       }
       await this.loadPages(source, this.requestedEpId, 1, version);
-      if (this.isCurrentLoad(version) && this.progressReady && this.images.length > 0 && offset > 0) {
-        this.scheduleAnchorRestore();
+      if (this.isCurrentLoad(version) && this.visible && this.options.enablePageAnimation) {
+        // Keep the old chapter stationary while loading; animate the validated replacement.
+        this.chapterShift = (offset > 0 ? 1 : -1) * (ReaderModes.isReversed(this.mode) ? -1 : 1);
+        this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseOut }, () => {
+          this.chapterShift = 0;
+        });
       }
     } catch (error) {
       if (this.isCurrentLoad(version)) {
@@ -429,6 +445,8 @@ struct ReaderPage {
       if (this.isCurrentLoad(version)) {
         this.loading = false;
         this.chapterTransition = false;
+        // List/Swiper survives a chapter swap; initialIndex won't move an already mounted viewport.
+        if (this.progressReady && this.error.length === 0) { this.scheduleAnchorRestore(); }
         this.syncVolumeKeys();
       }
     }
@@ -501,6 +519,7 @@ struct ReaderPage {
   }
 
   private rebuildPresentation(): void {
+    if (this.workloadActive) { ReaderWorkload.cancelPrefetch(); }
     this.resetZoom();
     // Rotation is a layout change, not a new image request lifetime. Mode changes
     // may replace containers, while chapter/reload must reject late old callbacks.
@@ -510,6 +529,7 @@ struct ReaderPage {
       this.renderedImages = this.images;
       this.renderGeneration++;
       this.readyImages.clear();
+      this.scrollDirection = 1;
     }
     this.displayImages = ReaderModes.displayOrder(this.mode, this.images);
     this.displaySpreads = ReaderSpreads.create(this.images.length, this.imagesPerScreen(),
@@ -518,13 +538,15 @@ struct ReaderPage {
     this.spreadSource.setSpreads(scope, this.displaySpreads, this.renderGeneration);
     this.visibleFirst = this.sourceToDisplay(this.currentPage);
     this.visibleLast = this.visibleFirst;
+    this.priorityFirst = this.visibleFirst;
+    this.priorityLast = this.visibleLast;
+    this.initialListIndex = ReaderModes.toDisplayIndex(this.mode, this.currentPage, this.images.length);
   }
 
   private resetZoom(): void {
     this.layoutVersion++;
     this.layoutPending = false;
     this.zoomedImages.clear();
-    this.pressImage = -1;
     this.zoomed = false;
     this.zoomReset++;
   }
@@ -544,6 +566,9 @@ struct ReaderPage {
     // Keep their readiness; a counter update must not demand another decode.
 
     if (value) { this.readyImages.add(actual); } else { this.readyImages.delete(actual); }
+    if (value && this.visibleImagesReady()) {
+      this.scheduleIdlePrefetch();
+    }
   }
 
   private visibleImagesReady(): boolean {
@@ -560,7 +585,7 @@ struct ReaderPage {
   }
 
   private refreshZoomState(): void {
-    let zoomed = this.pressImage >= 0;
+    let zoomed = false;
     this.zoomedImages.forEach((actual: number) => {
       if (this.isVisibleImage(actual)) { zoomed = true; }
     });
@@ -583,9 +608,10 @@ struct ReaderPage {
       this.images.length, this.imagesPerScreen(), this.options.showSingleImageOnFirstPage,
       ReaderModes.isReversed(this.mode)) : ReaderModes.toActualIndex(this.mode, displayIndex, this.images.length);
     if (actual !== this.currentPage) {
+      this.scrollDirection = actual < this.currentPage ? -1 : 1;
       // An ordinary visible-index update does not invalidate every image's
       // zoom/readiness watchers. Reset only when a transform actually exists.
-      if (this.zoomed || this.pressImage >= 0 || this.zoomedImages.size > 0) { this.resetZoom(); }
+      if (this.zoomed || this.zoomedImages.size > 0) { this.resetZoom(); }
       this.currentPage = actual;
       this.requestedPage = actual + 1;
       this.pageSlider = actual + 1;
@@ -596,6 +622,9 @@ struct ReaderPage {
   private seekPage(actual: number): void {
     if (this.loading || !this.progressReady || this.disposed || !this.visible ||
       !Number.isFinite(actual) || Math.floor(actual) !== actual || actual < 0 || actual >= this.images.length) { return; }
+    if (actual !== this.currentPage) {
+      this.scrollDirection = actual < this.currentPage ? -1 : 1;
+    }
     const previousDisplay = this.sourceToDisplay(this.currentPage);
     this.resetZoom();
     this.currentPage = actual;
@@ -641,11 +670,25 @@ struct ReaderPage {
     if (this.canvasTapTimer >= 0) { clearTimeout(this.canvasTapTimer); this.canvasTapTimer = -1; }
   }
 
-  /** Read raw touch bubbling from the stable canvas, never intercept native
-   * pinch/swipe recognizers. This also covers margins and unloaded pictures. */
+  private canSwipeChapter(): boolean {
+    return ReaderModes.isVertical(this.mode) && this.visible && !this.disposed && !this.leavingReader &&
+      !this.loading && this.progressReady && !this.zoomed && !this.layoutPending && this.error.length === 0 &&
+      !this.toolbarVisible && !this.showChapters && !this.showModeMenu && !this.showSpeedMenu;
+  }
+
+  private atVerticalEdge(bottom: boolean): boolean {
+    if (ReaderModes.isGallery(this.mode)) { return this.adjacentSource(bottom ? 1 : -1) < 0; }
+    return bottom ? this.listScroller.isAtEnd() : this.listScroller.currentOffset().yOffset <= 0;
+  }
+
+  /** Observe the stable canvas without intercepting List/Swiper, pinch, or double-tap. */
   private onReaderSurfaceTouch(event: TouchEvent): void {
+    if (event.type === TouchType.Up || event.type === TouchType.Cancel) { this.touchedLease = undefined; }
+    if (this.zoneEditor || this.albumBusy) { return; }
     const finger = event.type === TouchType.Up ? event.changedTouches[0] : event.touches[0];
     if (event.type === TouchType.Down) {
+      this.canvasDownTime = event.timestamp;
+      this.swipeFromTop = false; this.swipeFromBottom = false;
       this.cancelCanvasTap(); this.canvasGesture?.cancel();
       this.previousEndLoad = -1;
       if (!this.visible || this.disposed || this.leavingReader || this.toolbarVisible || this.showChapters ||
@@ -654,9 +697,15 @@ struct ReaderPage {
       this.canvasDownGeneration = this.zoomReset;
       this.canvasDownLoad = this.loadVersion;
       this.canvasGesture.begin(finger.windowX, finger.windowY, Date.now(), event.touches.length);
+      if (event.touches.length === 1 && this.canSwipeChapter() && !this.scrolling) {
+        this.swipeFromTop = this.atVerticalEdge(false);
+        this.swipeFromBottom = this.atVerticalEdge(true);
+      }
     } else if (event.type === TouchType.Move) {
+      if (event.touches.length !== 1 || this.zoomed) { this.swipeFromTop = false; this.swipeFromBottom = false; }
       if (finger !== undefined) { this.canvasGesture?.move(finger.windowX, finger.windowY, event.touches.length); }
     } else if (event.type === TouchType.Cancel) {
+      this.swipeFromTop = false; this.swipeFromBottom = false;
       this.cancelCanvasTap(); this.canvasGesture?.cancel();
     } else if (event.type === TouchType.Up) {
       if (finger === undefined || this.canvasGesture === undefined) { return; }
@@ -667,6 +716,20 @@ struct ReaderPage {
       // contacts that were NOT released/cancelled by this event, not list length.
       const remaining = event.touches.filter((touch: TouchObject) =>
         !event.changedTouches.some((changed: TouchObject) => changed.id === touch.id)).length;
+      const dy = finger.windowY - this.canvasGesture.downY;
+      const dx = finger.windowX - this.canvasGesture.downX;
+      const forward = dy < 0;
+      const fromEdge = forward ? this.swipeFromBottom : this.swipeFromTop;
+      this.swipeFromTop = false; this.swipeFromBottom = false;
+      // Require a separate outward drag that starts AND ends at the physical edge.
+      // A fling that only brings the last (possibly very tall) image into view is not a turn.
+      if (fromEdge && remaining === 0 && this.canSwipeChapter() && Math.abs(dy) >= 56 &&
+        Math.abs(dy) > Math.abs(dx) * 1.5 && this.atVerticalEdge(forward)) {
+        this.cancelCanvasTap();
+        this.stopAutoRead('用户滑动切章');
+        this.turnReaderChapter(forward ? 1 : -1);
+        return;
+      }
       if (!this.canvasGesture.end(finger.windowX, finger.windowY, Date.now(), remaining)) { return; }
       const width = this.viewportWidth; const height = this.viewportHeight;
       if (width <= 0 || height <= 0) { return; }
@@ -686,9 +749,9 @@ struct ReaderPage {
   /** Independent of individual image readiness: menu access must remain usable
    * in blank margins, on loading/error screens and in multi-image layouts. */
   private onReaderViewportTap(x: number, y: number): void {
-    if (!this.visible || this.disposed || this.leavingReader || Date.now() < this.menuTransitionUntil) { return; }
+    if (this.zoneEditor || this.albumBusy || !this.visible || this.disposed || this.leavingReader || Date.now() < this.menuTransitionUntil) { return; }
     const action = ReaderClickZones.action(x, y, this.options.enableTapToTurnPages,
-      this.mode === 'galleryRightToLeft' || this.mode === 'continuousRightToLeft', this.options.reverseTapToTurnPages);
+      this.mode === 'galleryRightToLeft' || this.mode === 'continuousRightToLeft', this.options.reverseTapToTurnPages, this.zoneEdges);
     if (action === 'none') { return; }
     if (this.toolbarVisible || this.showChapters) { this.dismissReaderMenu(); return; }
     if ((this.scrolling && !this.autoReading) || this.layoutPending) { return; }
@@ -979,6 +1042,7 @@ struct ReaderPage {
     try {
       await AppInit.init();
       if (version !== this.settingsReloadVersion || this.disposed || !this.visible) { return; }
+      this.zoneEdges = ReaderClickZones.restore(Settings.getString('readerTapZoneEdges', ''));
       this.applySettings(ReaderSettings.resolve(this.comicId, this.sourceKey));
       this.modeInitialized = true;
     } catch (error) {
@@ -1075,7 +1139,8 @@ struct ReaderPage {
 
   private scheduleAnchorRestore(): void {
     if (!this.progressReady || this.loading || this.disposed || !this.visible) { return; }
-    this.restorePage = this.sourceToDisplay(this.currentPage);
+    const display = this.sourceToDisplay(this.currentPage);
+    this.restorePage = display;
     this.layoutPending = true;
     const version = ++this.layoutVersion;
     const generation = this.zoomReset;
@@ -1083,8 +1148,8 @@ struct ReaderPage {
       if (version !== this.layoutVersion || generation !== this.zoomReset || this.disposed || !this.visible) { return; }
       this.layoutPending = false;
       if (ReaderModes.isGallery(this.mode)) {
-        this.swiperController.changeIndex(this.sourceToDisplay(this.currentPage), false);
-      } else { this.restoreWaterfall(); }
+        this.swiperController.changeIndex(display, false);
+      } else { this.listScroller.scrollToIndex(display, false, ScrollAlign.START); }
     }, 0);
   }
 
@@ -1117,7 +1182,7 @@ struct ReaderPage {
   private syncVolumeKeys(): void {
     if (this.volumeKeys === undefined && this.visible && !this.disposed && this.progressReady && !this.loading && this.error.length === 0) {
       this.volumeKeys = new ReaderVolumeKeys((offset: number): void => {
-        if (!this.visible || this.disposed || this.loading || !this.progressReady || this.toolbarVisible || this.showChapters || this.zoomed) { return; }
+        if (this.zoneEditor || this.albumBusy || !this.visible || this.disposed || this.loading || !this.progressReady || this.toolbarVisible || this.showChapters || this.zoomed) { return; }
         this.stopAutoRead('音量键翻页'); this.stepPage(offset);
       });
     }
@@ -1127,8 +1192,49 @@ struct ReaderPage {
       this.volumeError = '';
     } catch (error) { this.volumeError = '此设备音量键拦截不可用；未更改系统音量。'; }
   }
+  private scheduleIdlePrefetch(): void {
+    if (!this.workloadActive || !this.visible || this.disposed || this.loading ||
+      !this.progressReady || this.images.length <= 1 || !this.visibleImagesReady()) {
+      return;
+    }
+    const candidates: string[] = [];
+    const step = this.scrollDirection < 0 ? -1 : 1;
+    const anchor = ReaderModes.isGallery(this.mode) ? this.currentPage :
+      (step > 0 ?
+        ReaderModes.toActualIndex(this.mode, this.visibleLast, this.images.length) :
+        ReaderModes.toActualIndex(this.mode, this.visibleFirst, this.images.length));
+    for (let delta = 1; delta <= 3; delta++) {
+      const idx = anchor + step * delta;
+      if (idx >= 0 && idx < this.images.length && !this.readyImages.has(idx)) {
+        candidates.push(this.images[idx]);
+      }
+    }
+    const behind = this.currentPage - step;
+    if (behind >= 0 && behind < this.images.length && !this.readyImages.has(behind)) {
+      candidates.push(this.images[behind]);
+    }
+    if (candidates.length === 0) { return; }
+    const generation = this.renderGeneration;
+    const spec = new ReaderPrefetchSpec();
+    spec.urls = candidates;
+    spec.sourceKey = this.sourceKey;
+    spec.comicId = this.comicId;
+    spec.epId = this.epId;
+    spec.maxWidth = ReaderModes.isGallery(this.mode) ?
+      this.imageDecodeWidth() :
+      this.imageDecodeWidth() * (this.isVerticalFlow() && this.options.splitDualPage ? 2 : 1);
+    spec.maxHeight = this.imageDecodeHeight();
+    spec.onRatio = (url: string, ratio: number): void => {
+      if (!this.disposed && generation === this.renderGeneration) {
+        this.imageRatios.set(url, ratio);
+      }
+    };
+    ReaderWorkload.requestPrefetch(spec);
+  }
+
   private enterReaderFullscreen(): void {
     if (!this.visible || this.disposed || this.leavingReader) { return; }
+    this.workloadActive = true;
     ReaderWorkload.setReaderVisible(true, this.workloadOwner);
     if (this.windowChrome === undefined) { this.windowChrome = new ReaderWindowChrome(); }
     const owner = this.windowChrome;
@@ -1143,6 +1249,8 @@ struct ReaderPage {
   }
 
   private releaseReaderControls(): void {
+    this.zoneEditor = false; this.touchedLease = undefined;
+    this.workloadActive = false;
     ReaderWorkload.setReaderVisible(false, this.workloadOwner);
     this.cancelCanvasTap(); this.canvasGesture?.cancel();
     this.toolbarVisible = false; this.showChapters = false;
@@ -1157,18 +1265,7 @@ struct ReaderPage {
         }
       }).catch(() => { Log.warn('ReaderPage', 'reader fullscreen restoration failed'); });
     }
-    this.pressImage = -1;
-    if (this.infoTimer >= 0) { clearInterval(this.infoTimer); this.infoTimer = -1; }
     try { this.volumeKeys?.release(); } catch (error) { Log.warn('ReaderPage', 'volume key release failed'); }
-  }
-  private startReaderInfo(): void {
-    if (this.infoTimer >= 0) { clearInterval(this.infoTimer); }
-    this.updateReaderInfo();
-    this.infoTimer = setInterval(() => { if (this.visible && !this.disposed) { this.updateReaderInfo(); } }, 30000);
-  }
-  private updateReaderInfo(): void {
-    const now = new Date();
-    this.clockInfo = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} · ${batteryInfo.batterySOC}%`;
   }
   private applyReaderBrightness(): void {
     if (!this.options.readerBrightnessEnabled) { this.restoreBrightness(); return; }
@@ -1183,33 +1280,41 @@ struct ReaderPage {
       await this.brightnessWindow.setWindowBrightness(next); this.readerBrightness = next;
     }).catch((error: Object) => { Log.warn('ReaderPage', 'reader brightness setting failed'); });
   }
-  private onImageLongPress(actual: number, generation: number, event: GestureEvent): void {
-    if (this.disposed || !this.visible || this.loading || !this.progressReady || generation !== this.zoomReset ||
-      !this.isVisibleImage(actual) || this.scrolling || this.showChapters || !this.readyImages.has(actual)) { return; }
-    if (this.options.longPressAction === 'autoReading') { this.toggleAutoRead(); }
-    else if (this.options.longPressAction === 'menu') { this.showImageMenu(actual); }
-    else if (this.options.longPressAction === 'zoom') {
-      this.stopAutoRead('长按缩放'); this.pressImage = actual;
-      this.pressX = 50; this.pressY = 50;
-      if (this.options.longPressZoomPosition === 'press' && event.fingerList.length > 0) {
-        // Global touch point converted to image fraction via the wrapper's bounds.
-        this.pressX = Math.max(0, Math.min(100, event.fingerList[0].localX / Math.max(1, this.viewportWidth / this.imagesPerScreen()) * 100));
-        this.pressY = Math.max(0, Math.min(100, event.fingerList[0].localY / Math.max(1, this.viewportHeight) * 100));
-      }
-      this.zoomed = true;
-    }
-  }
-  private endImageLongPress(): void { this.pressImage = -1; this.refreshZoomState(); }
-  private async showImageMenu(actual: number): Promise<void> {
-    if (actual < 0 || actual >= this.images.length || !this.visible || this.disposed) { return; }
-    this.stopAutoRead('打开阅读操作');
+  private async holdZone(event: GestureEvent): Promise<void> {
+    const gesture = this.canvasGesture;
+    if (!gesture?.canHold() || event.fingerList.length !== 1 || this.zoneEditor || this.albumBusy ||
+      !this.visible || this.disposed || this.leavingReader || this.loading || !this.progressReady || this.scrolling ||
+      this.toolbarVisible || this.showChapters || this.showModeMenu || this.showSpeedMenu ||
+      this.canvasDownLoad !== this.loadVersion || this.canvasDownGeneration !== this.zoomReset) { return; }
+    const action = ReaderClickZones.action((gesture.downX - this.viewportLeft) / this.viewportWidth,
+      (gesture.downY - this.viewportTop) / this.viewportHeight, true, ReaderModes.isReversed(this.mode),
+      this.options.reverseTapToTurnPages, this.zoneEdges);
+    if (action === 'none') { return; }
+    this.cancelCanvasTap(); this.swipeFromTop = false; this.swipeFromBottom = false;
+    this.stopAutoRead('长按阅读区域');
+    if (action !== 'menu') { this.touchedLease = undefined; this.zoneEditor = true; return; }
+    const lease = this.imageDownTime === this.canvasDownTime ? this.touchedLease?.retain() : undefined;
+    if (lease === undefined) { promptAction.showToast({ message: '请长按已加载的图片' }); return; }
+    const page = this.touchedPage + 1;
+    const generation = this.renderGeneration;
+    this.touchedLease = undefined;
+    this.albumBusy = true;
     try {
-      const choice = await promptAction.showActionMenu({ title: `第 ${actual + 1} 页`, buttons: [
-        { text: '阅读设置', color: '#333333' }, { text: '自动翻页速度', color: '#1E88E5' } ] });
-      if (!this.visible || this.disposed) { return; }
-      if (choice.index === 0) { this.openReaderSettings(); }
-      else { this.revealReaderMenu(); this.openAutoSpeedMenu(); }
-    } catch (error) { /* Explicit user cancellation does nothing. */ }
+      const saved = await ReaderAlbum.save(lease, page,
+        (): boolean => this.visible && !this.disposed && generation === this.renderGeneration);
+      if (saved && this.visible && !this.disposed) { promptAction.showToast({ message: `第 ${page} 页已保存到相册` }); }
+    } catch (error) {
+      if (!this.disposed && this.visible) { promptAction.showToast({ message: '图片未保存到相册' }); }
+    } finally { this.albumBusy = false; }
+  }
+
+  private async saveZones(edges: number[]): Promise<void> {
+    try {
+      await Settings.setString('readerTapZoneEdges', edges.join(','));
+      this.zoneEdges = edges;
+      this.zoneEditor = false;
+      this.menuTransitionUntil = Date.now() + 180;
+    } catch (error) { promptAction.showToast({ message: '区域未保存，请重试' }); }
   }
 
   /** "第 n/N 章 · 章节名" — the bottom bar carries the page counter instead. */
@@ -1473,8 +1578,12 @@ struct ReaderPage {
         // This child retains only its native double-tap/pinch/pan behavior.
         singleTapEnabled: false,
         onReaderDoubleTap: () => { this.cancelCanvasTap(); },
+        onReaderImageDown: (lease: ImageLease | undefined, time: number) => {
+          this.imageDownTime = time;
+          this.touchedPage = actual; this.touchedLease = generation === this.renderGeneration ? lease : undefined;
+        },
         zoomReset: zoomGeneration,
-        priority: actual === this.currentPage,
+        priority: display >= this.priorityFirst && display <= this.priorityLast,
         onZoomChanged: (value: boolean) => { this.onImageZoom(actual, zoomGeneration, value); },
         onReadyChanged: (value: boolean) => { this.onImageReady(actual, generation, value); },
         naturalHeight: this.isVerticalFlow(),
@@ -1493,11 +1602,6 @@ struct ReaderPage {
     }
     .width('100%')
     .height(this.isVerticalFlow() ? undefined : '100%')
-    .scale({ x: this.pressImage === actual ? 2 : 1, y: this.pressImage === actual ? 2 : 1, centerX: `${this.pressX}%`, centerY: `${this.pressY}%` })
-    .parallelGesture(LongPressGesture({ repeat: false, duration: 500 })
-      .onAction((event: GestureEvent) => { this.onImageLongPress(actual, zoomGeneration, event); })
-      .onActionEnd(() => { this.endImageLongPress(); })
-      .onActionCancel(() => { this.endImageLongPress(); }))
     .onAreaChange((oldArea: Area, area: Area) => {
       this.onFlowImageSize(display, generation, Number(oldArea.height), Number(area.height));
       // The previous-chapter END anchor is only meaningful while it is armed.
@@ -1513,7 +1617,7 @@ struct ReaderPage {
     List({
       space: 4,
       scroller: this.listScroller,
-      initialIndex: ReaderModes.toDisplayIndex(this.mode, this.currentPage, this.images.length)
+      initialIndex: this.initialListIndex
     }) {
       LazyForEach(this.flowSource, (item: ReaderRenderItem) => {
         ListItem() {
@@ -1539,10 +1643,12 @@ struct ReaderPage {
       this.releaseRestoreOnTouch(event);
     })
     .onScrollStart(() => { this.scrolling = true; this.lastUserScrollAt = Date.now(); if (!this.autoReading) { this.cancelCanvasTap(); } })
-    .onScrollStop(() => { this.scrolling = false; this.lastUserScrollAt = Date.now(); })
+    .onScrollStop(() => { this.scrolling = false; this.lastUserScrollAt = Date.now(); this.scheduleIdlePrefetch(); })
     .onScrollIndex((first: number, last: number) => {
       this.visibleFirst = first;
       this.visibleLast = last;
+      if (first !== this.priorityFirst) { this.priorityFirst = first; }
+      if (last !== this.priorityLast) { this.priorityLast = last; }
       this.updatePage(first);
       this.refreshZoomState();
     })
@@ -1560,6 +1666,10 @@ struct ReaderPage {
         // This child retains only its native double-tap/pinch/pan behavior.
         singleTapEnabled: false,
         onReaderDoubleTap: () => { this.cancelCanvasTap(); },
+        onReaderImageDown: (lease: ImageLease | undefined, time: number) => {
+          this.imageDownTime = time;
+          this.touchedPage = actual; this.touchedLease = generation === this.renderGeneration ? lease : undefined;
+        },
         zoomReset: zoomGeneration,
         priority: this.sourceToDisplay(actual) === this.sourceToDisplay(this.currentPage),
         onZoomChanged: (value: boolean) => { this.onImageZoom(actual, zoomGeneration, value); },
@@ -1575,11 +1685,6 @@ struct ReaderPage {
     .layoutWeight(1)
     .width(this.mode === 'galleryTopToBottom' ? '100%' : undefined)
     .height(this.mode === 'galleryTopToBottom' ? undefined : '100%')
-    .scale({ x: this.pressImage === actual ? 2 : 1, y: this.pressImage === actual ? 2 : 1, centerX: `${this.pressX}%`, centerY: `${this.pressY}%` })
-    .parallelGesture(LongPressGesture({ repeat: false, duration: 500 })
-      .onAction((event: GestureEvent) => { this.onImageLongPress(actual, zoomGeneration, event); })
-      .onActionEnd(() => { this.endImageLongPress(); })
-      .onActionCancel(() => { this.endImageLongPress(); }))
   }
 
   @Builder
@@ -1615,7 +1720,7 @@ struct ReaderPage {
     .effectMode(this.mode === 'galleryTopToBottom' ? EdgeEffect.None : EdgeEffect.Spring)
     .disableSwipe(this.zoomed)
     .onAnimationStart(() => { this.scrolling = true; this.cancelCanvasTap(); })
-    .onAnimationEnd(() => { this.scrolling = false; })
+    .onAnimationEnd(() => { this.scrolling = false; this.scheduleIdlePrefetch(); })
     .indicator(false)
     .layoutWeight(1)
     .width('100%')
@@ -1645,7 +1750,17 @@ struct ReaderPage {
           this.continuousList()
         }
       }.width('100%').height('100%').backgroundColor(Color.Black)
+        .translate({ x: ReaderModes.isVertical(this.mode) ? 0 : 40 * this.chapterShift,
+          y: ReaderModes.isVertical(this.mode) ? 40 * this.chapterShift : 0 })
+        .opacity(1 - 0.45 * Math.abs(this.chapterShift))
         .onTouch((event: TouchEvent) => { this.onReaderSurfaceTouch(event); })
+        .parallelGesture(LongPressGesture({ repeat: false, duration: 500 })
+          .onAction((event: GestureEvent) => { this.holdZone(event); }))
+      if (this.zoneEditor) {
+        ReaderZoneEditor({ edges: this.zoneEdges, rtl: ReaderModes.isReversed(this.mode),
+          reverse: this.options.reverseTapToTurnPages, onDone: (edges: number[]) => this.saveZones(edges),
+          onCancel: () => { this.zoneEditor = false; this.menuTransitionUntil = Date.now() + 180; } })
+      }
       if (this.toolbarVisible && !this.showChapters) {
         // A modal sibling consumes outside taps even while images are loading
         // or the touch is in letterboxing. Closing never also turns a page.

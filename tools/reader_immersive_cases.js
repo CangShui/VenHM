@@ -196,8 +196,98 @@ const Z=c.Zones;
  });
  const touch=(type,x=200,y=400,id=1,others=[])=>{
   const point={id,type,windowX:x,windowY:y};
-  return {type,touches:[point,...others],changedTouches:[point]};
+  return {type,timestamp:now,touches:[point,...others],changedTouches:[point]};
  };
+ await test('zone editor blocks the reader on a backdrop, not on the parent of its interactive controls',()=>{
+  const src=read('entry/src/main/ets/components/ReaderZoneEditor.ets');
+  const block=src.match(/\.hitTestBehavior\(HitTestMode\.Block\)/g);
+  assert.equal(block?.length,1);
+  assert.match(src,/Stack\(\{ alignContent: Alignment.TopStart \}\) \{\s*(?:\/\/[^\n]*\n\s*)?Column\(\)\.width\('100%'\)\.height\('100%'\)\.hitTestBehavior\(HitTestMode\.Block\)[\s\S]*?this\.handle\(n\)[\s\S]*?Button\('完成'\)/);
+  assert.match(src.slice(src.indexOf('  cell('),src.indexOf('  handle(')),/HitTestMode\.None/);
+ });
+ await test('side hold edits without turning; saved boundaries govern taps and survive reload',async()=>{
+  const p=page();p.onReaderSurfaceTouch(touch(0,25));await p.holdZone({fingerList:[{}]});
+  assert.equal(p.zoneEditor,true);p.onReaderSurfaceTouch(touch(2,25));tick(500);assert.equal(p.currentPage,0);
+  const edges=Z.drag(Z.defaults(),0,0.15);
+  let persisted;c.Settings={setString:async(k,v)=>{assert.equal(k,'readerTapZoneEdges');persisted=v}};
+  await p.saveZones(edges);assert.equal(p.zoneEditor,false);tick(500);
+  assert.deepEqual(Array.from(Z.restore(persisted)),Array.from(edges));
+  p.onReaderViewportTap(.2,.5);assert.equal(p.toolbarVisible,true);
+  assert.equal(Z.action(.2,.5,true,false,false),'previous');
+  for(const i of [0,1,2,3]){
+   const limits=Z.drag(edges,i,i%2?-1:2);
+   assert.deepEqual(Array.from(Z.restore(limits.join(','))),Array.from(limits));
+  }
+ });
+ await test('center hold saves the touched image, not the first visible page; no tap on release',async()=>{
+  const p=page('waterfallTopToBottom');p.touchedPage=1;
+  const retained={};p.imageDownTime=now;p.touchedLease={retain:()=>retained};
+  const saved=[];c.ReaderAlbum={save:async(lease,number,active)=>{saved.push([lease,number,active()]);return true}};
+  p.onReaderSurfaceTouch(touch(0));await p.holdZone({fingerList:[{}]});
+  p.onReaderSurfaceTouch(touch(2));tick(500);
+  assert.deepEqual(saved,[[retained,2,true]]);assert.equal(p.toolbarVisible,false);assert.equal(p.albumBusy,false);
+  p.onReaderSurfaceTouch(touch(0));p.onReaderSurfaceTouch(touch(1,260));await p.holdZone({fingerList:[{}]});
+  assert.equal(saved.length,1);assert.equal(p.zoneEditor,false);
+ });
+ await test('outward drag at a vertical boundary turns exactly once, including single-spread chapters',()=>{
+  for(const mode of ['galleryTopToBottom','continuousTopToBottom','waterfallTopToBottom']){
+   for(const direction of [1,-1]){
+    const p=page(mode);p.images=['only'];p.rebuildPresentation();scrollerState.atEnd=true;
+    const turns=[];p.turnReaderChapter=d=>turns.push(d);
+    p.onReaderSurfaceTouch(touch(0));p.scrolling=true;p.cancelCanvasTap(); // native recognizer won the scroll
+    p.onReaderSurfaceTouch(touch(1,200,400-direction*75));
+    p.onReaderSurfaceTouch(touch(2,200,400-direction*75));p.onReaderSurfaceTouch(touch(2,200,400-direction*75));
+    tick(400);assert.deepEqual(turns,[direction],mode);assert.equal(p.toolbarVisible,false);
+   }
+  }
+ });
+ await test('reaching the edge mid-drag, short or lateral motion, zoom, cancellation and multitouch never turn',()=>{
+  for(const reason of ['midpage','short','lateral','zoom','cancel','pinch','menu','mode']){
+   const p=page(reason==='mode'?'continuousLeftToRight':'waterfallTopToBottom');const turns=[];
+   p.turnReaderChapter=d=>turns.push(d);scrollerState={y:100,x:0,atEnd:reason!=='midpage'};
+   p.zoomed=reason==='zoom';p.toolbarVisible=reason==='menu';p.onReaderSurfaceTouch(touch(0));scrollerState.atEnd=true;
+   if(reason==='pinch')p.onReaderSurfaceTouch(touch(1,200,390,1,[{id:2}]));
+   if(reason==='cancel')p.onReaderSurfaceTouch(touch(3));
+   p.onReaderSurfaceTouch(touch(2,reason==='lateral'?340:200,reason==='short'?380:320));tick(400);
+   assert.deepEqual(turns,[],reason);
+  }
+ });
+ await test('successful chapter swaps animate in reading direction; failed loads and animation-off do not',async()=>{
+  c.SourceManager={find:()=>({})};c.Curve={EaseOut:1};
+  for(const mode of ['galleryTopToBottom','waterfallTopToBottom','continuousTopToBottom','galleryRightToLeft','galleryLeftToRight','continuousLeftToRight','continuousRightToLeft']){
+   for(const result of ['ok','off','failed']){
+    const p=page(mode);const frames=[];p.options.enablePageAnimation=result!=='off';
+    p.getUIContext=()=>({animateTo:(opts,f)=>{assert.ok(opts.duration>0);frames.push(p.chapterShift);f();}});
+    p.saveProgress=()=>{};p.syncVolumeKeys=()=>{};p.scheduleAnchorRestore=()=>{};
+    p.loadPages=async()=>{if(result==='failed')throw Error('offline');p.epId='ch2';p.progressReady=true;};
+    await p.goToChapter(1);
+    assert.deepEqual(frames,result==='ok'?[mode.endsWith('RightToLeft')?-1:1]:[],mode);assert.equal(p.chapterShift,0);
+   }
+  }
+ });
+ await test('chapter 01 page 24 → chapter 02 page 1 moves the mounted viewport and saves page 1',async()=>{
+  for(const mode of ['continuousTopToBottom','waterfallTopToBottom','galleryTopToBottom','galleryRightToLeft']){
+   const p=page(mode);p.chapterIds=['01','02'];p.epId='01';
+   p.images=Array.from({length:24},(_,i)=>`01/${i+1}`);p.currentPage=23;p.rebuildPresentation();
+   let viewport=p.sourceToDisplay(23),finish;
+   const position=(i,animate)=>{assert.equal(animate,false);viewport=i;p.updatePage(i)};
+   p.listScroller.scrollToIndex=position;p.swiperController.changeIndex=position;
+   c.SourceManager={find:()=>({loadComicPages:()=>new Promise(resolve=>{finish=resolve})})};
+   p.options.enablePageAnimation=false;
+   const change=p.turnReaderChapter(1);
+   assert.equal(p.epId,'01');assert.equal(saves.at(-1).page,24);
+   finish({error:false,dataOrNull:Array.from({length:32},(_,i)=>`02/${i+1}`)});await change;
+   p.updatePage(viewport); // List can still report its old viewport before the layout pass.
+   tick(0);
+   assert.equal(viewport,p.sourceToDisplay(0),`${mode}: chapter 02 must physically show its first page`);
+   assert.equal(p.currentPage,0);assert.equal(p.pageSlider,1);
+   tick(501);assert.deepEqual([saves.at(-1).epId,saves.at(-1).page],['02',1]);
+   const back=p.turnReaderChapter(-1);
+   finish({error:false,dataOrNull:Array.from({length:24},(_,i)=>`01/${i+1}`)});await back;
+   tick(0);assert.equal(viewport,p.sourceToDisplay(23),'previous chapter must keep its end anchor');
+   tick(501);assert.deepEqual([saves.at(-1).epId,saves.at(-1).page],['01',24]);
+  }
+ });
  await test('native Up still containing the released finger is recognized as a single tap',()=>{
   const p=page();p.onReaderSurfaceTouch(touch(0));p.onReaderSurfaceTouch(touch(2));tick(400);
   assert.equal(p.toolbarVisible,true);assert.equal(p.currentPage,0);
@@ -261,7 +351,7 @@ const Z=c.Zones;
   const p=page();p.revealReaderMenu();tick(20000);assert.equal(p.toolbarVisible,true);assert.equal(p.autoReading,false);
   p.dismissReaderMenu();await p.autoStep();assert.equal(p.autoReading,false);assert.deepEqual(calls,[]);
  });
- assert.equal(count,43);finished=true;
+ assert.equal(count,50);finished=true;
  fs.writeFileSync(path.join(folder,'reader-cases.json'),JSON.stringify({cases:count,results,scope:'real production ReaderPage/ReaderClickZones methods with UI fakes; no phone'},null,2));
- console.log('PASS 43 nine-zone reader menu/paging/gesture/identity contracts; no device/install');
+ console.log(`PASS ${count} reader menu/paging/gesture/identity contracts; no device/install`);
 })().catch(error=>{console.error(error);process.exitCode=1});

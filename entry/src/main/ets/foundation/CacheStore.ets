@@ -80,6 +80,8 @@ export class CacheStore {
   private flushTimer: number = -1;
   private evictedCount: number = 0;
   private generation: number = 0;
+  private indexRevision: number = 0;
+  private indexPersistTail: Promise<void> = Promise.resolve();
   private readonly pendingWrites: Map<string, Promise<void>> = new Map<string, Promise<void>>();
 
   constructor(directory: string, suffix: string = CacheStore.DEFAULT_SUFFIX,
@@ -309,17 +311,15 @@ export class CacheStore {
     const known = this.entries.get(key);
     if (known !== undefined) {
       this.totalBytes -= known.size;
+      this.entries.delete(key);
     }
     const entry = new CacheEntry();
     entry.size = size;
     entry.lastUsed = this.nextSequence();
     this.entries.set(key, entry);
     this.totalBytes += size;
-    if (this.evictInternal() > 0) {
-      this.persistSync();
-    } else {
-      this.scheduleFlush();
-    }
+    this.evictInternal();
+    this.scheduleFlush();
   }
 
   /** Mark an existing entry as recently used without reading it. */
@@ -363,7 +363,9 @@ export class CacheStore {
     if (leftovers !== undefined) {
       for (let i = 0; i < leftovers.length; i++) {
         const name = leftovers[i];
-        if (!name.endsWith(`${this.suffix}${CacheStore.PART_SUFFIX}`)) {
+        const isPayloadPart = name.endsWith(`${this.suffix}${CacheStore.PART_SUFFIX}`);
+        const isIndexPart = name.startsWith(CacheStore.INDEX_NAME) && name.endsWith(CacheStore.PART_SUFFIX);
+        if (!isPayloadPart && !isIndexPart) {
           continue;
         }
         try {
@@ -377,6 +379,7 @@ export class CacheStore {
     this.totalBytes = 0;
     this.sequence = 0;
     this.evictedCount = 0;
+    this.indexRevision++;
     this.cancelFlush();
     this.dirty = false;
     try {
@@ -532,6 +535,7 @@ export class CacheStore {
         known.size = fact.size;
       }
     }
+    this.sortEntriesByRecency();
     this.recomputeTotal();
   }
 
@@ -632,8 +636,50 @@ export class CacheStore {
         this.entries.set(key, entry);
       }
     }
+    this.sortEntriesByRecency();
     this.sequence = sequence;
     return true;
+  }
+
+  private sortEntriesByRecency(): void {
+    const keys: string[] = [];
+    for (const key of this.entries.keys()) {
+      keys.push(key);
+    }
+    const table = this.entries;
+    keys.sort((left: string, right: string): number => {
+      const first = table.get(left);
+      const second = table.get(right);
+      const leftUsed = first === undefined ? 0 : first.lastUsed;
+      const rightUsed = second === undefined ? 0 : second.lastUsed;
+      if (leftUsed !== rightUsed) {
+        return leftUsed - rightUsed;
+      }
+      return left < right ? -1 : (left > right ? 1 : 0);
+    });
+    const ordered: Array<[string, CacheEntry]> = [];
+    for (let i = 0; i < keys.length; i++) {
+      const entry = table.get(keys[i]);
+      if (entry !== undefined) {
+        ordered.push([keys[i], entry]);
+      }
+    }
+    this.entries.clear();
+    for (let i = 0; i < ordered.length; i++) {
+      this.entries.set(ordered[i][0], ordered[i][1]);
+    }
+  }
+
+  private serializeIndex(): string {
+    const parts: string[] = [];
+    for (const key of this.entries.keys()) {
+      const entry = this.entries.get(key);
+      if (entry === undefined) {
+        continue;
+      }
+      parts.push(`{"k":${JSON.stringify(key)},"s":${entry.size},"u":${entry.lastUsed}}`);
+    }
+    return `{"v":${CacheStore.INDEX_VERSION},"seq":${this.sequence},"entries":[${parts.join(',')}]}`;
   }
 
   private persistSync(): void {
@@ -641,17 +687,10 @@ export class CacheStore {
       return;
     }
     this.cancelFlush();
+    this.indexRevision++;
     try {
       this.ensureDirectory();
-      const parts: string[] = [];
-      for (const key of this.entries.keys()) {
-        const entry = this.entries.get(key);
-        if (entry === undefined) {
-          continue;
-        }
-        parts.push(`{"k":${JSON.stringify(key)},"s":${entry.size},"u":${entry.lastUsed}}`);
-      }
-      const text = `{"v":${CacheStore.INDEX_VERSION},"seq":${this.sequence},"entries":[${parts.join(',')}]}`;
+      const text = this.serializeIndex();
       const temporary = `${this.indexPath}${CacheStore.PART_SUFFIX}`;
       const handle = fs.openSync(temporary,
         fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
@@ -670,6 +709,44 @@ export class CacheStore {
     }
   }
 
+  private persistAsync(): void {
+    if (!this.loaded || !this.dirty) {
+      return;
+    }
+    const generation = this.generation;
+    const revision = ++this.indexRevision;
+    const text = this.serializeIndex();
+    this.dirty = false;
+    const run = this.indexPersistTail.catch((): void => {}).then(async (): Promise<void> => {
+      if (generation !== this.generation || revision !== this.indexRevision) {
+        return;
+      }
+      this.ensureDirectory();
+      const encoded = new util.TextEncoder().encodeInto(text);
+      const buffer = new ArrayBuffer(encoded.byteLength);
+      new Uint8Array(buffer).set(encoded);
+      const temporary = `${this.indexPath}.async${CacheStore.PART_SUFFIX}`;
+      const handle = await fs.open(temporary,
+        fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try {
+        await fs.write(handle.fd, buffer);
+      } finally {
+        try { await fs.close(handle); } catch (error) { /* already closed */ }
+      }
+      if (generation !== this.generation || revision !== this.indexRevision) {
+        try { fs.unlinkSync(temporary); } catch (error) { /* superseded */ }
+        return;
+      }
+      fs.renameSync(temporary, this.indexPath);
+    }).catch((error: Object): void => {
+      if (generation === this.generation && revision === this.indexRevision) {
+        this.dirty = true;
+      }
+      Log.warn('CacheStore', `异步缓存索引写入失败，保留内存记账：${CacheStore.messageOf(error)}`);
+    });
+    this.indexPersistTail = run;
+  }
+
   /**
    * Coalesced index write. `put`/`touch` are hot paths (one per image) and the
    * index is O(entries), so they never block on it; eviction, removal, a cap
@@ -677,6 +754,7 @@ export class CacheStore {
    */
   private scheduleFlush(): void {
     this.dirty = true;
+    this.indexRevision++;
     if (this.flushTimer >= 0) {
       return;
     }
@@ -684,7 +762,7 @@ export class CacheStore {
       this.flushTimer = setTimeout((): void => {
         this.flushTimer = -1;
         if (this.dirty) {
-          this.persistSync();
+          this.persistAsync();
         }
       }, CacheStore.FLUSH_DELAY_MS);
     } catch (error) {
@@ -717,12 +795,15 @@ export class CacheStore {
       return;
     }
     entry.lastUsed = this.nextSequence();
+    this.entries.delete(key);
+    this.entries.set(key, entry);
   }
 
   private adopt(key: string, size: number): void {
     const entry = new CacheEntry();
     entry.size = size;
     entry.lastUsed = this.nextSequence();
+    this.entries.delete(key);
     this.entries.set(key, entry);
     this.totalBytes += size;
   }
@@ -744,11 +825,16 @@ export class CacheStore {
     if (this.totalBytes <= this.maxBytesValue) {
       return 0;
     }
-    const order = this.lruKeys();
     let evicted = 0;
-    for (let i = 0; i < order.length && this.totalBytes > this.maxBytesValue; i++) {
-      if (this.forget(order[i])) {
+    while (this.totalBytes > this.maxBytesValue && this.entries.size > 0) {
+      const oldest = this.entries.keys().next();
+      if (oldest.done || oldest.value === undefined) {
+        break;
+      }
+      if (this.forget(oldest.value)) {
         evicted++;
+      } else {
+        break;
       }
     }
     this.evictedCount += evicted;
@@ -760,17 +846,6 @@ export class CacheStore {
     for (const key of this.entries.keys()) {
       keys.push(key);
     }
-    const table = this.entries;
-    keys.sort((left: string, right: string): number => {
-      const first = table.get(left);
-      const second = table.get(right);
-      const leftUsed = first === undefined ? 0 : first.lastUsed;
-      const rightUsed = second === undefined ? 0 : second.lastUsed;
-      if (leftUsed !== rightUsed) {
-        return leftUsed - rightUsed;
-      }
-      return left < right ? -1 : (left > right ? 1 : 0);
-    });
     return keys;
   }
 

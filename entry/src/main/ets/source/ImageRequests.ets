@@ -3,6 +3,12 @@ import { Log } from '../foundation/Log';
 
 /** Shared by covers, reader pages, download queue and source acceptance. */
 export class ImageRequests {
+  static rawConfig(url: string): ImageRequestConfig {
+    const raw = new ImageRequestConfig();
+    raw.url = url;
+    return raw;
+  }
+
   static async resolve(source: ComicSource | undefined, url: string, thumbnail: boolean,
     comicId: string, epId: string, trace: string): Promise<ImageRequestConfig> {
     const raw = new ImageRequestConfig();
