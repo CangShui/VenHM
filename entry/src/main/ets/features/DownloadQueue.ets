@@ -319,15 +319,20 @@ export class DownloadQueue {
           let decoder: image.ImageSource | undefined = undefined;
           let file: fs.File | undefined = undefined;
           try {
-            if (fs.statSync(path).isFile()) {
-              file = fs.openSync(path, fs.OpenMode.READ_ONLY);
+            if ((await fs.stat(path)).isFile()) {
+              if (!DownloadQueue.live(task, generation)) { return false; }
+              file = await fs.open(path, fs.OpenMode.READ_ONLY);
+              if (!DownloadQueue.live(task, generation)) { return false; }
               decoder = image.createImageSource(file.fd);
               await ImagePipeline.validateImage(decoder);
               valid = true;
             }
           } catch (error) {
             Log.audit(task.id, '检查点图片拒绝', `章=${ch + 1}页=${page + 1}不能读取/解码；不删除文件`);
-          } finally { if (decoder !== undefined) { await decoder.release(); } if (file !== undefined) { fs.closeSync(file); } }
+          } finally {
+            try { if (decoder !== undefined) { await decoder.release(); } }
+            finally { if (file !== undefined) { await fs.close(file); } }
+          }
         }
         if (!DownloadQueue.live(task, generation)) { return false; }
         if (!valid) {
